@@ -2153,6 +2153,9 @@ def _background_research_loop() -> None:
                 watermark = int(active_batch.get("started_after_lead_id") or 0)
                 records = [item for item in records if int(item.get("id") or 0) > watermark]
             records.sort(key=lambda item: int(item.get("id") or 0), reverse=True)
+            existing_digital_proposals = {
+                int(item.get("lead_id") or 0) for item in get_proposals(profile="digital", path=db_path)
+            }
             processed = 0
             for saved in records:
                 if saved.get("status") in {"removed", "in_person"} or _is_distributor(saved):
@@ -2164,21 +2167,36 @@ def _background_research_loop() -> None:
                     checked_at = None
                 # Retry public contact discovery daily while a WhatsApp or other useful channel is still missing.
                 # O objetivo desta automação é WhatsApp; e-mail não bloqueia nem força novas tentativas.
-                contacts_incomplete = not (
-                    saved.get("contact_whatsapp") or saved.get("contact_whatsapps")
-                )
+                has_public_whatsapp = bool(saved.get("contact_whatsapp") or saved.get("contact_whatsapps"))
+                contacts_incomplete = not has_public_whatsapp
                 contacts_due = checked_at is None or (
                     contacts_incomplete and checked_at < datetime.now() - timedelta(hours=24)
                 )
-                if not contacts_due:
+                # Um WhatsApp capturado diretamente no Maps ainda precisa gerar sua proposta.
+                proposal_missing = has_public_whatsapp and int(saved.get("id") or 0) not in existing_digital_proposals
+                if not contacts_due and not proposal_missing:
                     continue
                 # Count attempts, not only successes, so failures do not block later records.
                 processed += 1
                 activity = True
                 try:
-                    # Pesquisa direta no site oficial: lê hrefs/atributos públicos de WhatsApp.
-                    # Não chama IA/Google Search por lead, reduzindo latência e falsos positivos.
-                    contacts = find_public_business_contacts(saved, max_pages=3)
+                    # Pesquisa direta no site oficial somente quando ainda falta confirmar WhatsApp.
+                    # Se o Maps já forneceu link público, reutiliza o contato salvo sem nova navegação.
+                    if contacts_due:
+                        contacts = find_public_business_contacts(saved, max_pages=3)
+                    else:
+                        contacts = {
+                            "contact_whatsapp": saved.get("contact_whatsapp", ""),
+                            "contact_whatsapps": [saved.get("contact_whatsapp") or saved.get("contact_whatsapps", "")],
+                            "contact_phone": saved.get("contact_phone", ""),
+                            "contact_phones": [],
+                            "contact_emails": [],
+                            "contact_source": saved.get("contact_source", ""),
+                            "contact_sources": [saved.get("contact_source", "")] if saved.get("contact_source") else [],
+                            "contact_notes": [],
+                            "cnpj": "",
+                            "cnpj_source": "",
+                        }
                     if not contacts.get("contact_whatsapp") and contacts.get("contact_whatsapps"):
                         contacts["contact_whatsapp"] = contacts["contact_whatsapps"][0]
                     if not contacts.get("contact_phone") and contacts.get("contact_phones"):
@@ -2224,6 +2242,7 @@ def _background_research_loop() -> None:
                                     next(iter(contacts.get("contact_sources", [])), contacts.get("contact_source", "")),
                                     analysis, db_path
                                 )
+                            existing_digital_proposals.add(int(saved["id"]))
                             update_analysis(int(saved["id"]), analysis, db_path)
                             # Assim que o WhatsApp público é confirmado e a proposta salva,
                             # envia imediatamente ao grupo interno antes de pesquisar o próximo lead.
