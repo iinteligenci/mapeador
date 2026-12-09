@@ -2072,9 +2072,9 @@ def _background_research_loop() -> None:
         activity = False
         try:
             db_path = os.getenv("DATABASE_PATH", "data/mapeador.sqlite3")
-            settings = get_automation_settings(db_path)            settings = get_automation_settings(db_path)
+            settings = get_automation_settings(db_path)
             if settings.get("enabled"):
-                records = get_leads(path=db_path)                records = get_leads(path=db_path)
+                records = get_leads(path=db_path)
                 known_links = {str(item.get("link") or "").split("?")[0].rstrip("/") for item in records}
                 try:
                     base_term = settings.get("search_term") or "restaurantes em Vila Velha ES"
@@ -2141,7 +2141,7 @@ def _background_research_loop() -> None:
                     checked_at = datetime.fromisoformat(checked_text) if checked_text else None
                 except (ValueError, TypeError):
                     checked_at = None
-                # Retry weekly while any useful channel remains missing; preserve prior public data.
+                # Retry public contact discovery daily while a WhatsApp or other useful channel is still missing.
                 contacts_incomplete = not (
                     (saved.get("contact_whatsapp") or saved.get("contact_whatsapps"))
                     and (saved.get("contact_emails"))
