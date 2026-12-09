@@ -1707,10 +1707,10 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
 </nav>
 {% if message %}<div class="panel alert {{ 'success' if message.startswith('OK:') or 'iniciado' in message else '' }}">{{ message }}</div>{% endif %}
 <section class="panel"><h2>Prospecção automática em lote</h2>
-<p class="muted">Ao ligar a automação abaixo, o Mapeador pesquisa novos estabelecimentos, enriquece os contatos e envia ao grupo Leads somente propostas de negócios recém-prospectados que tenham WhatsApp público. Ao completar 50 envios bem-sucedidos, desliga sozinho a prospecção e os envios. Não há horário fixo.</p>
+<p class="muted">Ao ligar a automação, o Mapeador pesquisa novos negócios de alimentação no Google Maps, procura WhatsApps públicos em fontes verificáveis, prepara propostas da Vira On e envia cada proposta ao grupo interno Leads. Ao completar 50 envios confirmados, desliga a prospecção e os envios. Não há horário fixo.</p>
 <form method="post" action="/notifications/test"><p class="muted">Teste manual de conexão com o grupo WhatsApp configurado.</p><button type="submit">Testar conexão com WhatsApp</button></form>
 </section>
-<section class="panel"><h2>Pesquisa e enriquecimento automáticos</h2><p class="muted">Este botão controla a pesquisa e, junto dela, inicia ou encerra o lote de 50 envios pelo WhatsApp. Ligar novamente inicia um novo lote; estabelecimentos já enviados não se repetem.</p><p><strong>Status:</strong> <span style="color:{{ '#35d49a' if settings.enabled else '#ffcc80' }};font-weight:800">{{ 'LIGADO' if settings.enabled else 'DESLIGADO' }}</span></p>
+<section class="panel"><h2>Pesquisa e enriquecimento automáticos</h2><p class="muted">Este botão controla toda a operação Vira On: pesquisa, descoberta de WhatsApps, geração e envio das propostas ao grupo Leads. Ligar novamente inicia um novo lote de 50 empresas inéditas.</p><p><strong>Status:</strong> <span style="color:{{ '#35d49a' if settings.enabled else '#ffcc80' }};font-weight:800">{{ 'LIGADO' if settings.enabled else 'DESLIGADO' }}</span></p>
 <form method="post" action="/automatic/toggle" style="display:flex;gap:10px;flex-wrap:wrap">
 <button type="submit" name="enabled" value="yes" style="background:#35d49a">▶ Ligar automação</button>
 <button type="submit" name="enabled" value="no" style="background:#ffcc80">Ⅱ Desligar automação</button>
@@ -1718,10 +1718,10 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
 <h2 style="margin-top:24px">Configuração da pesquisa</h2>
 <form method="post" action="/automatic/save">
 <label>O que pesquisar (tipo de negócio + localidade)</label><input name="search_term" required value="{{settings.search_term}}" placeholder="Ex.: restaurantes e bares em Vila Velha ES">
-<label>Limite de novos negócios por busca</label><select name="batch_size">{% for n in [1,2,3,5,10] %}<option value="{{n}}" {% if settings.batch_size == n %}selected{% endif %}>{{n}}</option>{% endfor %}</select>
+<label>Novos negócios por ciclo de pesquisa (recomendado: 10)</label><select name="batch_size">{% for n in [1,2,3,5,10] %}<option value="{{n}}" {% if settings.batch_size == n %}selected{% endif %}>{{n}}</option>{% endfor %}</select>
 <button type="submit">Salvar configuração</button></form>
 <p class="muted">Quando ligada, a automação trabalha continuamente: termina uma tarefa e segue para a próxima, sem esperar 5 minutos entre ciclos. Se não houver trabalho disponível, faz uma pausa curta antes de verificar novamente. O computador e o programa precisam permanecer ligados. Limites de acesso, falhas de sites e limites da API podem atrasar a pesquisa; o sistema não contorna bloqueios.</p>
-<p class="muted"><strong>Importante:</strong> o Mapeador envia ao grupo Leads resumos de propostas e rotas. A mensagem comercial sugerida dentro de cada proposta continua identificada como rascunho, e não é enviada diretamente ao estabelecimento. Só são usados contatos publicados em fontes públicas; dados não confirmados não são inventados.</p></section></main>
+<p class="muted"><strong>Importante:</strong> o Mapeador envia ao grupo Leads somente propostas da Vira On com WhatsApp público confirmado. A mensagem comercial sugerida é um rascunho para revisão e não é enviada diretamente ao estabelecimento. Telefones comuns não são tratados como WhatsApp; só entram números publicados como WhatsApp em fontes públicas verificáveis.</p></section></main>
 <script>
 /* Navegação contextual: sempre destaca a área atual do fluxo */
 (function(){
@@ -1907,7 +1907,7 @@ def automatic_toggle():
     db_path = os.getenv("DATABASE_PATH", "data/mapeador.sqlite3")
     settings = get_automation_settings(db_path)
     set_automation_settings(enabled, settings.get("search_term") or "restaurantes em Vila Velha ES",
-                            int(settings.get("batch_size") or 3), db_path)
+                            10, db_path)
     if enabled:
         # O botão principal inicia um novo lote de 50, sem exigir outro controle.
         start_prospecting_batch()
@@ -1925,7 +1925,7 @@ def automatic_save():
     term = (request.form.get("search_term") or "").strip()
     db_path = os.getenv("DATABASE_PATH", "data/mapeador.sqlite3")
     try:
-        size = int(request.form.get("batch_size", "3"))
+        size = int(request.form.get("batch_size", "10"))
         # Preserve the current on/off state when only changing search settings.
         current = get_automation_settings(db_path)
         set_automation_settings(bool(current.get("enabled")), term, size, db_path)
@@ -2072,55 +2072,13 @@ def _background_research_loop() -> None:
         activity = False
         try:
             db_path = os.getenv("DATABASE_PATH", "data/mapeador.sqlite3")
-            # Automatically enrich one missing address from the exact Google Maps place page,
-            # even when general prospecting automation is switched off.
-            visit_without_address = next((lead for lead in get_leads(path=db_path)
-                if lead.get("status") == "in_person" and not (lead.get("address") or "").strip()
-                and lead.get("link")), None)
-            if visit_without_address:
-                try:
-                    address = asyncio.run(fetch_place_address(str(visit_without_address["link"])))
-                    if address:
-                        save_lead({**visit_without_address, "address": address}, db_path)
-                        activity = True
-                except Exception as address_exc:
-                    print("Mapeador — endereço da rota:", type(address_exc).__name__, address_exc)
-            settings = get_automation_settings(db_path)
+            settings = get_automation_settings(db_path)            settings = get_automation_settings(db_path)
             if settings.get("enabled"):
-                # Re-score legacy drafts once with the new reply-potential rubric, in small batches.
-                try:
-                    existing_proposals = get_proposals(path=db_path)
-                    stale = next((p for p in existing_proposals if int(p.get("priority_version") or 0) < 1), None)
-                    if stale and stale.get("profile") in {"4k", "digital"} and (stale.get("profile") != "4k" or _is_4k_target(stale)):
-                        lead_for_scoring = {
-                            "name": stale.get("lead_name", ""),
-                            "category": stale.get("category", ""),
-                            "phone": stale.get("phone", ""),
-                            "address": stale.get("address", ""),
-                            "website": stale.get("website", ""),
-                            "contact_whatsapp": stale.get("contact_whatsapp", ""),
-                            "contact_emails": stale.get("contact_emails", ""),
-                        }
-                        scored = analyze_lead_profiles(lead_for_scoring, [stale["profile"]]).get(stale["profile"])
-                        if scored:
-                            for old_proposal in existing_proposals:
-                                if (int(old_proposal.get("priority_version") or 0) < 1
-                                        and old_proposal.get("lead_id") == stale.get("lead_id")
-                                        and old_proposal.get("profile") == stale.get("profile")):
-                                    save_proposal(
-                                        int(old_proposal["lead_id"]), old_proposal["profile"],
-                                        old_proposal.get("contact_type", "empresa"),
-                                        old_proposal.get("contact_value", ""),
-                                        old_proposal.get("source_url", ""), scored, db_path
-                                    )
-                            activity = True
-                except Exception as scoring_exc:
-                    print(f"Mapeador — reclassificação de propostas: {type(scoring_exc).__name__}: {scoring_exc}")
-                records = get_leads(path=db_path)
+                records = get_leads(path=db_path)                records = get_leads(path=db_path)
                 known_links = {str(item.get("link") or "").split("?")[0].rstrip("/") for item in records}
                 try:
                     base_term = settings.get("search_term") or "restaurantes em Vila Velha ES"
-                    batch_size = int(settings.get("batch_size") or 3)
+                    batch_size = max(1, min(10, int(settings.get("batch_size") or 10)))
                     selected_city = _city_from_search_term(base_term)
                     if not selected_city:
                         raise ValueError("A configuração automática precisa conter um município do Espírito Santo.")
@@ -2136,7 +2094,9 @@ def _background_research_loop() -> None:
                         "restaurantes", "bares e petiscarias", "açougues e casas de carnes",
                         "aviários e casas de frango", "lanchonetes e hamburguerias",
                         "peixarias", "padarias e confeitarias", "hortifrutis e mercearias",
-                        "pizzarias e churrascarias", "cafeterias e empórios alimentícios"
+                        "pizzarias e churrascarias", "cafeterias e empórios alimentícios",
+                        "docerias e confeitarias", "sorveterias e açaiterias",
+                        "marmitarias e delivery de comida", "buffets e serviços de eventos"
                     ]
                     found_count = 0
                     print(f"Mapeador automático — cidade fixa: {city_label} | público: alimentação para consumidor final | lote de até {batch_size}.")
@@ -2187,7 +2147,7 @@ def _background_research_loop() -> None:
                     and (saved.get("contact_emails"))
                 )
                 contacts_due = checked_at is None or (
-                    contacts_incomplete and checked_at < datetime.now() - timedelta(days=7)
+                    contacts_incomplete and checked_at < datetime.now() - timedelta(hours=24)
                 )
                 if not contacts_due:
                     continue
@@ -2240,19 +2200,13 @@ def _background_research_loop() -> None:
                         research.setdefault("research_notes", []).extend(ai_research["notes"])
                     if ai_research.get("sources"):
                         research.setdefault("sources", []).extend(ai_research["sources"])
-                    endpoints = []
-                    for value in contacts.get("contact_whatsapps", []):
-                        endpoints.append(("WhatsApp", value, next(iter(contacts.get("contact_sources", [])), contacts.get("contact_source", ""))))
-                    for value in contacts.get("contact_phones", []):
-                        endpoints.append(("Telefone", value, contacts.get("contact_source", "")))
-                    for value in contacts.get("contact_emails", []):
-                        endpoints.append(("E-mail", value, contacts.get("contact_source", "")))
-                    # Fallback to the public business number from Maps if the site has no channels.
-                    if not endpoints:
-                        raw = contacts.get("contact_whatsapp") or contacts.get("contact_phone") or saved.get("phone") or ""
-                        if raw:
-                            endpoints.append(("Telefone comercial", raw, contacts.get("contact_source") or saved.get("link", "")))
-                    if endpoints:
+                    whatsapp_values = list(contacts.get("contact_whatsapps") or [])
+                    if contacts.get("contact_whatsapp"):
+                        whatsapp_values.append(contacts["contact_whatsapp"])
+                    whatsapp_values = list(dict.fromkeys(
+                        str(value).strip() for value in whatsapp_values if str(value).strip()
+                    ))
+                    if whatsapp_values:
                         lead_for_ai = {
                             **saved,
                             "address": saved.get("address", ""),
@@ -2263,20 +2217,16 @@ def _background_research_loop() -> None:
                             "public_platforms": research.get("public_platforms", []),
                             "research_notes": research.get("research_notes", []),
                         }
-                        profiles_to_analyze = ["4k", "digital"] if _is_4k_target(saved) else ["digital"]
-                        analyses = analyze_lead_profiles(lead_for_ai, profiles_to_analyze)
-                        for profile_key, analysis in analyses.items():
-                            for contact_type, contact_value, source_url in endpoints:
-                                save_proposal(int(saved["id"]), profile_key, contact_type,
-                                              contact_value, source_url, analysis, db_path)
-                        combined = {
-                            "score": max(a["score"] for a in analyses.values()),
-                            "justificativa": "\n".join(a["justificativa"] for a in analyses.values()),
-                            "mensagem": "\n\n".join(
-                                ("4K Food Service" if key == "4k" else "Presença digital") + ":\n" + value["mensagem"]
-                                for key, value in analyses.items()),
-                        }
-                        update_analysis(int(saved["id"]), combined, db_path)
+                        analyses = analyze_lead_profiles(lead_for_ai, ["digital"])
+                        analysis = analyses.get("digital")
+                        if analysis:
+                            for whatsapp_value in whatsapp_values:
+                                save_proposal(
+                                    int(saved["id"]), "digital", "WhatsApp", whatsapp_value,
+                                    next(iter(contacts.get("contact_sources", [])), contacts.get("contact_source", "")),
+                                    analysis, db_path
+                                )
+                            update_analysis(int(saved["id"]), analysis, db_path)
                 except Exception as exc:
                     print(f"Mapeador automático — {saved.get('name','estabelecimento')}: {type(exc).__name__}: {exc}")
                 # No per-cycle cap: continue to the next due establishment immediately.
