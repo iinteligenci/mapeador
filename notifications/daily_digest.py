@@ -439,6 +439,7 @@ def _send_proposals(
     today: str,
     daily_limit: int = 5,
     created_after_id: int | None = None,
+    only_lead_id: int | None = None,
 ) -> tuple[int, bool]:
     """Envia propostas Vira On ao grupo Leads; nunca aborda diretamente a empresa."""
     if profile != "digital":
@@ -448,6 +449,8 @@ def _send_proposals(
     for proposal in proposals:
         lead_id = int(proposal.get("lead_id") or 0)
         if not lead_id or lead_id in unique or _is_distributor(proposal):
+            continue
+        if only_lead_id is not None and lead_id != int(only_lead_id):
             continue
         if created_after_id is not None and lead_id <= int(created_after_id):
             continue
@@ -495,6 +498,28 @@ def _send_proposals(
             all_ok = False
             logging.warning("Proposta Vira On para %s não enviada: %s", proposal.get("lead_name"), detail)
     return sent_this_cycle, all_ok
+
+
+def send_proposal_for_new_lead(lead_id: int) -> tuple[int, bool, str]:
+    """Envia imediatamente ao grupo Leads a proposta do lead recém-enriquecido."""
+    batch = get_prospecting_batch()
+    settings = get_automation_settings(_db_path())
+    whatsapp_enabled = os.getenv("WHATSAPP_NOTIFICATIONS", "false").strip().lower() in {"1", "true", "yes", "sim"}
+    if not (batch.get("active") and settings.get("enabled") and whatsapp_enabled):
+        return 0, True, "Automação pausada; proposta mantida na fila."
+    if int(lead_id) <= int(batch.get("started_after_lead_id") or 0):
+        return 0, True, "Lead anterior ao lote atual; ignorado."
+    sent, ok = _send_proposals(
+        "digital", datetime.now().astimezone().date().isoformat(), 1,
+        created_after_id=int(batch.get("started_after_lead_id") or 0),
+        only_lead_id=int(lead_id),
+    )
+    if sent:
+        total = _batch_sent_count(int(batch.get("started_after_lead_id") or 0))
+        print(f"Mapeador — envio imediato Vira On: lead {lead_id}; lote {total}/{batch.get('target_count', 50)}.", flush=True)
+    elif not ok:
+        logging.warning("Falha no envio imediato da proposta do lead %s.", lead_id)
+    return sent, ok, "Enviada ao grupo Leads." if sent else "Ainda sem envio confirmado."
 
 
 def run_daily_notifications() -> tuple[bool, str]:
