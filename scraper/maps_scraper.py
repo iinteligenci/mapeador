@@ -195,7 +195,7 @@ async def search_google_maps(term: str, limit: int = 10, exclude_links: set[str]
                     ).first
                     if await whatsapp_link.count():
                         whatsapp_href = _clean(await whatsapp_link.get_attribute("href"))
-                        whatsapp_match = re.search(r"(?:wa\\.me/|phone=|to=)(\\+?\\d{8,15})", whatsapp_href, re.I)
+                        whatsapp_match = re.search(r"(?:wa\.me/|phone=|to=)(\+?\d{8,15})", whatsapp_href, re.I)
                         if whatsapp_match:
                             lead["whatsapp"] = whatsapp_match.group(1)
                             lead["whatsapp_source"] = lead["link"]
