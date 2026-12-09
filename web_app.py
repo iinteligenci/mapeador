@@ -22,7 +22,7 @@ from scraper.maps_scraper import search_google_maps, fetch_place_address
 from scraper.public_contacts import find_public_business_contacts
 from scraper.site_research import research_public_site
 from notifications.whatsapp_self import send_to_self
-from notifications.daily_digest import daily_notifications_loop, run_proposals_now, _neighborhood, get_notification_schedule, set_notification_schedule, start_prospecting_batch, stop_prospecting_batch
+from notifications.daily_digest import daily_notifications_loop, run_proposals_now, _neighborhood, get_notification_schedule, set_notification_schedule, get_prospecting_batch, start_prospecting_batch, stop_prospecting_batch
 
 load_dotenv()
 
@@ -2073,7 +2073,8 @@ def _background_research_loop() -> None:
         try:
             db_path = os.getenv("DATABASE_PATH", "data/mapeador.sqlite3")
             settings = get_automation_settings(db_path)
-            if settings.get("enabled"):
+            batch_state = get_prospecting_batch()
+            if settings.get("enabled") and batch_state.get("active"):
                 records = get_leads(path=db_path)
                 known_links = {str(item.get("link") or "").split("?")[0].rstrip("/") for item in records}
                 try:
