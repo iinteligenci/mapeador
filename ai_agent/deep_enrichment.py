@@ -38,7 +38,10 @@ Telefone já conhecido: {phone}
 Site já conhecido: {website}
 
 Objetivo: enriquecer o cadastro com site oficial, e-mails comerciais publicados, telefones comerciais,
-links de WhatsApp publicados, Instagram oficial, link público de cardápio/catálogo e fontes.
+links e números de WhatsApp publicados, Instagram oficial, link público de cardápio/catálogo e fontes.
+Procure especificamente links wa.me, api.whatsapp.com e botões de WhatsApp no site oficial ou perfil
+oficial da empresa. Um telefone do Google Maps ou telefone comum NÃO deve ser classificado como WhatsApp
+sem uma fonte pública que identifique explicitamente esse canal.
 Não adivinhe nem gere contatos. Só inclua um dado se o resultado de busca o sustentar claramente.
 Não confunda empresas homônimas: use endereço/localidade e nome para confirmar identidade.
 Para cada dado, forneça a URL pública exata da fonte. Se não houver confirmação, deixe vazio.
