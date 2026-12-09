@@ -22,7 +22,7 @@ from scraper.maps_scraper import search_google_maps, fetch_place_address
 from scraper.public_contacts import find_public_business_contacts
 from scraper.site_research import research_public_site
 from notifications.whatsapp_self import send_to_self
-from notifications.daily_digest import daily_notifications_loop, run_proposals_now, _neighborhood, get_notification_schedule, set_notification_schedule
+from notifications.daily_digest import daily_notifications_loop, run_proposals_now, _neighborhood, get_notification_schedule, set_notification_schedule, start_prospecting_batch, stop_prospecting_batch
 
 load_dotenv()
 
@@ -1705,17 +1705,12 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
  <div class="nav-group"><span>COMERCIAL</span><a href="/campaigns">✉ Campanhas</a><a href="/proposals/4k">Propostas 4K</a><a href="/proposals/digital">Propostas presença digital</a></div>
  <div class="nav-group"><span>AUTOMAÇÃO</span><a href="/automatic">⚙ Modo automático</a></div>
 </nav>
-<section class="panel"><h2>Envios automáticos pelo WhatsApp</h2>
-{% if message %}<div class="alert {{ 'success' if message.startswith('OK:') else '' }}">{{ message }}</div>{% endif %}
-<p class="muted">Este controle é independente da pesquisa. Com ele ligado, o Mapeador analisa os estabelecimentos e propostas já salvos no banco e envia ao grupo Leads as melhores propostas inéditas disponíveis (uma por perfil em cada ciclo),  Não precisa esperar juntar cinco propostas; o registro impede reenvios.</p>
-<form method="post" action="/notifications/schedule" id="notificationScheduleForm">
-<label style="display:flex;align-items:center;gap:10px;margin:10px 0 16px"><input type="checkbox" name="enabled" value="yes" style="width:auto;min-height:0;margin:0" {% if notification_schedule.enabled %}checked{% endif %}> Ligar/desligar somente os envios pelo WhatsApp</label>
-<button type="submit">Salvar ativação</button>
-</form>
-<form method="post" action="/notifications/test"><p class="muted">Teste manual de conexão com o grupo WhatsApp configurado.</p><button type="submit">Testar envio para o WhatsApp agora</button></form>
-<form method="post" action="/notifications/run-now"><p class="muted">Analisa o banco salvo, tenta preparar propostas e envia até uma proposta pendente de cada perfil. Mostra quantas têm e-mail e WhatsApp públicos e quantas ainda estão pendentes.</p><button type="submit">Analisar banco e enviar propostas agora</button></form>
+{% if message %}<div class="panel alert {{ 'success' if message.startswith('OK:') or 'iniciado' in message else '' }}">{{ message }}</div>{% endif %}
+<section class="panel"><h2>Prospecção automática em lote</h2>
+<p class="muted">Ao ligar a automação abaixo, o Mapeador pesquisa novos estabelecimentos, enriquece os contatos e envia ao grupo Leads somente propostas de negócios recém-prospectados que tenham WhatsApp público. Ao completar 50 envios bem-sucedidos, desliga sozinho a prospecção e os envios. Não há horário fixo.</p>
+<form method="post" action="/notifications/test"><p class="muted">Teste manual de conexão com o grupo WhatsApp configurado.</p><button type="submit">Testar conexão com WhatsApp</button></form>
 </section>
-<section class="panel"><h2>Pesquisa e enriquecimento automáticos</h2><p class="muted">Este controle é independente do WhatsApp. Desligue-o para parar novas pesquisas e coleta de dados; os envios pelo WhatsApp podem continuar usando o banco já preenchido.</p><p><strong>Status:</strong> <span style="color:{{ '#35d49a' if settings.enabled else '#ffcc80' }};font-weight:800">{{ 'LIGADO' if settings.enabled else 'DESLIGADO' }}</span></p>
+<section class="panel"><h2>Pesquisa e enriquecimento automáticos</h2><p class="muted">Este botão controla a pesquisa e, junto dela, inicia ou encerra o lote de 50 envios pelo WhatsApp. Ligar novamente inicia um novo lote; estabelecimentos já enviados não se repetem.</p><p><strong>Status:</strong> <span style="color:{{ '#35d49a' if settings.enabled else '#ffcc80' }};font-weight:800">{{ 'LIGADO' if settings.enabled else 'DESLIGADO' }}</span></p>
 <form method="post" action="/automatic/toggle" style="display:flex;gap:10px;flex-wrap:wrap">
 <button type="submit" name="enabled" value="yes" style="background:#35d49a">▶ Ligar automação</button>
 <button type="submit" name="enabled" value="no" style="background:#ffcc80">Ⅱ Desligar automação</button>
@@ -1913,7 +1908,16 @@ def automatic_toggle():
     settings = get_automation_settings(db_path)
     set_automation_settings(enabled, settings.get("search_term") or "restaurantes em Vila Velha ES",
                             int(settings.get("batch_size") or 3), db_path)
-    return redirect(url_for("automatic_mode"))
+    if enabled:
+        # O botão principal inicia um novo lote de 50, sem exigir outro controle.
+        start_prospecting_batch()
+        _persist_whatsapp_notifications(True)
+        set_notification_schedule(True, "00:00")
+    else:
+        stop_prospecting_batch()
+        _persist_whatsapp_notifications(False)
+        set_notification_schedule(False, "00:00")
+    return redirect(url_for("automatic_mode", message=("Lote de 50 iniciado. Serão enviados somente novos estabelecimentos com WhatsApp público." if enabled else "Prospecção e envios automáticos pausados.")))
 
 
 @app.post("/automatic/save")
