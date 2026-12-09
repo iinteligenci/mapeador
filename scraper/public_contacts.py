@@ -120,7 +120,10 @@ def find_public_business_contacts(lead: dict[str, Any], max_pages: int = MAX_PAG
             if low.startswith("tel:"):
                 number = re.sub(r"^tel:", "", absolute, flags=re.I).strip()
                 if number:
-                    phones.append((number, response.url))
+                    if "whatsapp" in label.casefold() or "whats app" in label.casefold():
+                        whatsapps.append((number, response.url))
+                    else:
+                        phones.append((number, response.url))
             if "wa.me/" in low or "api.whatsapp.com/send" in low or "whatsapp.com/send" in low:
                 digits = re.search(r"(?:wa\.me/|phone=)(\+?\d{8,15})", absolute, re.I)
                 if digits:
@@ -132,7 +135,17 @@ def find_public_business_contacts(lead: dict[str, Any], max_pages: int = MAX_PAG
                 )) and absolute.startswith(("https://", "http://")) and absolute not in visited and absolute not in queue:
                     queue.append(absolute)
 
-        # Extract phone numbers from visible text only when presented on the company website.
+        # Extract WhatsApp only when the public page explicitly labels the number as WhatsApp.
+        for match in re.finditer(
+            r"(?i)\b(?:whats?app|whats app|zap)\b(?:\s+(?:comercial|atendimento))?\s*[:\-–]?\s*((?:\+?55\s*)?(?:\(?\d{2}\)?\s*)?(?:9\s*)?\d{4}[-.\s]?\d{4})",
+            text,
+        ):
+            number = _clean(match.group(1))
+            digits = re.sub(r"\D", "", number)
+            if len(digits) in (10, 11, 12, 13):
+                whatsapps.append((number, response.url))
+
+        # Other public numbers remain ordinary phones, never inferred to be WhatsApp.
         for match in PHONE_RE.finditer(text):
             number = _clean(match.group(0))
             digits = re.sub(r"\D", "", number)
