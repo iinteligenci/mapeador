@@ -16,7 +16,6 @@ from flask import Flask, redirect, render_template_string, request, url_for, abo
 
 from ai_agent.analyzer import analyze_lead_profiles
 from ai_agent.research_planner import plan_deep_searches
-from ai_agent.deep_enrichment import enrich_business_with_ai
 from database.db import (get_leads, init_db, save_lead, update_analysis, update_lead_status, update_public_contacts, update_business_identity, save_campaign, get_campaigns, queue_campaign, get_campaign_leads, update_campaign_event, get_automation_settings, set_automation_settings, save_proposal, get_proposals)
 from scraper.maps_scraper import search_google_maps, fetch_place_address
 from scraper.public_contacts import find_public_business_contacts
@@ -2067,7 +2066,8 @@ def proposals_page(profile: str):
 
 
 def _background_research_loop() -> None:
-    """Worker contínuo: segue para o próximo trabalho sem esperar um ciclo fixo de 5 minutos."""
+    """Worker contínuo: alterna categorias e prioriza a extração direta de contatos públicos."""
+    search_type_offset = 0
     while True:
         activity = False
         try:
@@ -2099,8 +2099,11 @@ def _background_research_loop() -> None:
                         "marmitarias e delivery de comida", "buffets e serviços de eventos"
                     ]
                     found_count = 0
+                    # Alterna a categoria inicial entre ciclos para não recomeçar sempre por restaurantes.
+                    ordered_types = search_types[search_type_offset:] + search_types[:search_type_offset]
+                    search_type_offset = (search_type_offset + 1) % len(search_types)
                     print(f"Mapeador automático — cidade fixa: {city_label} | público: alimentação para consumidor final | lote de até {batch_size}.")
-                    for business_type in search_types:
+                    for business_type in ordered_types:
                         if found_count >= batch_size or not get_automation_settings(db_path).get("enabled"):
                             break
                         query = f"{business_type} em {city_label} ES"
@@ -2121,6 +2124,16 @@ def _background_research_loop() -> None:
                                     continue
                                 lead_id, inserted = save_lead(new_lead, db_path)
                                 known_links.add(normalized)
+                                # Link de WhatsApp extraído diretamente da ficha pública do Maps.
+                                if new_lead.get("whatsapp"):
+                                    direct_whatsapp = str(new_lead["whatsapp"]).strip()
+                                    update_public_contacts(lead_id, {
+                                        "contact_whatsapp": direct_whatsapp,
+                                        "contact_whatsapps": [direct_whatsapp],
+                                        "contact_source": str(new_lead.get("whatsapp_source") or new_lead.get("link") or ""),
+                                        "contact_confidence": "Link público de WhatsApp na ficha do Google Maps",
+                                        "contact_notes": [],
+                                    }, db_path)
                                 if inserted:
                                     found_count += 1
                                 if found_count >= batch_size:
@@ -2163,35 +2176,13 @@ def _background_research_loop() -> None:
                 processed += 1
                 activity = True
                 try:
-                    # AI-assisted web research runs before the site scraper, helping discover
-                    # official pages and public contact channels missed by Maps/site-only parsing.
-                    ai_research = enrich_business_with_ai(saved)
-                    lead_for_contacts = {
-                        **saved,
-                        "website": saved.get("website") or ai_research.get("website", ""),
-                    }
-                    contacts = find_public_business_contacts(lead_for_contacts)
-                    # Merge only sourced, publicly discovered AI results; keep prior values.
-                    contacts["contact_emails"] = list(dict.fromkeys(
-                        list(contacts.get("contact_emails") or []) + list(ai_research.get("emails") or [])
-                    ))
-                    contacts["contact_phones"] = list(dict.fromkeys(
-                        list(contacts.get("contact_phones") or []) + list(ai_research.get("phones") or [])
-                    ))
-                    contacts["contact_whatsapps"] = list(dict.fromkeys(
-                        list(contacts.get("contact_whatsapps") or []) + list(ai_research.get("whatsapps") or [])
-                    ))
-                    if not contacts.get("contact_email") and contacts["contact_emails"]:
-                        contacts["contact_email"] = contacts["contact_emails"][0]
-                    if not contacts.get("contact_whatsapp") and contacts["contact_whatsapps"]:
+                    # Pesquisa direta no site oficial: lê hrefs/atributos públicos de WhatsApp.
+                    # Não chama IA/Google Search por lead, reduzindo latência e falsos positivos.
+                    contacts = find_public_business_contacts(saved, max_pages=3)
+                    if not contacts.get("contact_whatsapp") and contacts.get("contact_whatsapps"):
                         contacts["contact_whatsapp"] = contacts["contact_whatsapps"][0]
-                    if not contacts.get("contact_phone") and contacts["contact_phones"]:
+                    if not contacts.get("contact_phone") and contacts.get("contact_phones"):
                         contacts["contact_phone"] = contacts["contact_phones"][0]
-                    contacts["contact_sources"] = list(dict.fromkeys(
-                        list(contacts.get("contact_sources") or []) + list(ai_research.get("sources") or [])
-                    ))
-                    if ai_research.get("website") and not saved.get("website"):
-                        saved["website"] = ai_research["website"]
                     update_public_contacts(int(saved["id"]), contacts, db_path)
                     update_business_identity(int(saved["id"]), contacts.get("cnpj", ""),
                                              contacts.get("cnpj_source", ""), db_path)
@@ -2199,13 +2190,13 @@ def _background_research_loop() -> None:
                     # e atrasava a descoberta do WhatsApp. Mantém apenas os dados já obtidos pela
                     # busca pública de contatos e pela pesquisa AI desta empresa.
                     research = {
-                        "instagram": ai_research.get("instagram", ""),
-                        "menu_url": ai_research.get("menu_url") or saved.get("menu_url", ""),
+                        "instagram": "",
+                        "menu_url": saved.get("menu_url", ""),
                         "channels": [],
                         "menu_items": [],
                         "public_platforms": [],
-                        "research_notes": list(ai_research.get("notes") or []),
-                        "sources": list(ai_research.get("sources") or []),
+                        "research_notes": list(contacts.get("contact_notes") or []),
+                        "sources": list(contacts.get("contact_sources") or []),
                     }
                     whatsapp_values = list(contacts.get("contact_whatsapps") or [])
                     if contacts.get("contact_whatsapp"):
