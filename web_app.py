@@ -22,7 +22,7 @@ from scraper.maps_scraper import search_google_maps, fetch_place_address
 from scraper.public_contacts import find_public_business_contacts
 from scraper.site_research import research_public_site
 from notifications.whatsapp_self import send_to_self
-from notifications.daily_digest import daily_notifications_loop, send_eligible_routes_now, run_proposals_now, _neighborhood, get_notification_schedule, set_notification_schedule
+from notifications.daily_digest import daily_notifications_loop, run_proposals_now, _neighborhood, get_notification_schedule, set_notification_schedule
 
 load_dotenv()
 
@@ -47,7 +47,7 @@ def _set_local_env_value(key: str, value: str) -> None:
         handle.write("\n".join(lines).rstrip() + "\n")
 
 
-# Grupo definido pelo usuário para receber rotas e propostas.
+# Grupo definido pelo usuário para receber propostas de presença digital.
 _set_local_env_value("WHATSAPP_GROUP_NAME", "Leads")
 
 app = Flask(__name__)
@@ -880,12 +880,6 @@ def routes():
     )
 
 
-@app.post("/routes/notify")
-def notify_routes_to_self():
-    ok, detail = send_eligible_routes_now()
-    return redirect(url_for("routes", message=("WhatsApp: " + detail)))
-
-
 @app.post("/routes/refresh-addresses")
 def refresh_route_addresses():
     db_path = os.getenv("DATABASE_PATH", "data/mapeador.sqlite3")
@@ -1713,7 +1707,7 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
 </nav>
 <section class="panel"><h2>Envios automáticos pelo WhatsApp</h2>
 {% if message %}<div class="alert {{ 'success' if message.startswith('OK:') else '' }}">{{ message }}</div>{% endif %}
-<p class="muted">Este controle é independente da pesquisa. Com ele ligado, o Mapeador analisa os estabelecimentos e propostas já salvos no banco e envia ao grupo Leads as melhores propostas inéditas disponíveis (uma por perfil em cada ciclo), além das rotas elegíveis. Não precisa esperar juntar cinco propostas; o registro impede reenvios.</p>
+<p class="muted">Este controle é independente da pesquisa. Com ele ligado, o Mapeador analisa os estabelecimentos e propostas já salvos no banco e envia ao grupo Leads as melhores propostas inéditas disponíveis (uma por perfil em cada ciclo),  Não precisa esperar juntar cinco propostas; o registro impede reenvios.</p>
 <form method="post" action="/notifications/schedule" id="notificationScheduleForm">
 <label style="display:flex;align-items:center;gap:10px;margin:10px 0 16px"><input type="checkbox" name="enabled" value="yes" style="width:auto;min-height:0;margin:0" {% if notification_schedule.enabled %}checked{% endif %}> Ligar/desligar somente os envios pelo WhatsApp</label>
 <button type="submit">Salvar ativação</button>
