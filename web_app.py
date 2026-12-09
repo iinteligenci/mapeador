@@ -2145,9 +2145,9 @@ def _background_research_loop() -> None:
                 except (ValueError, TypeError):
                     checked_at = None
                 # Retry public contact discovery daily while a WhatsApp or other useful channel is still missing.
+                # O objetivo desta automação é WhatsApp; e-mail não bloqueia nem força novas tentativas.
                 contacts_incomplete = not (
-                    (saved.get("contact_whatsapp") or saved.get("contact_whatsapps"))
-                    and (saved.get("contact_emails"))
+                    saved.get("contact_whatsapp") or saved.get("contact_whatsapps")
                 )
                 contacts_due = checked_at is None or (
                     contacts_incomplete and checked_at < datetime.now() - timedelta(hours=24)
