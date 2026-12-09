@@ -2072,8 +2072,7 @@ def _background_research_loop() -> None:
         try:
             db_path = os.getenv("DATABASE_PATH", "data/mapeador.sqlite3")
             settings = get_automation_settings(db_path)
-            batch_state = get_prospecting_batch()
-            if settings.get("enabled") and batch_state.get("active"):
+            if settings.get("enabled") and get_prospecting_batch().get("active"):
                 records = get_leads(path=db_path)
                 known_links = {str(item.get("link") or "").split("?")[0].rstrip("/") for item in records}
                 try:
