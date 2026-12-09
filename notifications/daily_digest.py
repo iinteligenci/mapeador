@@ -115,12 +115,12 @@ def run_scheduled_notifications() -> tuple[bool, str]:
     """Verifica itens novos em cada horário configurado, sem repetir os já enviados."""
     _init_log()
     today = datetime.now().astimezone().date().isoformat()
-    ok_routes = _send_routes(today)
-    _ensure_proposals(limit=15)
-    count_4k, ok_4k = _send_proposals("4k", today, 1)
+    now = datetime.now().astimezone()
+    if not (9 <= now.hour < 17):
+        return False, "Envios permitidos somente entre 09:00 e 17:00."
+    _ensure_proposals(limit=30)
     count_digital, ok_digital = _send_proposals("digital", today, 1)
-    return (ok_routes and ok_4k and ok_digital,
-            f"{count_4k} propostas 4K e {count_digital} propostas de presença digital enviadas; rotas elegíveis verificadas.")
+    return ok_digital, f"{count_digital} novos estabelecimentos com WhatsApp enviados ao grupo Leads."
 
 
 def _was_sent(event_key: str) -> bool:
@@ -554,7 +554,7 @@ def _send_proposals(profile: str, today: str, daily_limit: int = 5) -> tuple[int
             "",
             "Esta é uma proposta de prospecção para revisão. Não é uma rota de visitas.",
         ])
-        target_group = "Presença lead" if profile == "digital" else None
+        target_group = "Leads" if profile == "digital" else None
         ok, detail = send_to_group(message[:3500], target_group)
         if ok:
             _mark_sent(event_key, "proposal_" + profile, str(proposal.get("lead_name") or lead_id), today)
@@ -637,22 +637,20 @@ def run_proposals_now() -> tuple[bool, str]:
     return ok, detail
 
 def daily_notifications_loop() -> None:
-    """Busca continuamente lotes de propostas e rotas ainda não notificados."""
+    """Envia propostas digitais inéditas ao grupo Leads somente entre 09h e 17h."""
     _init_log()
     while True:
         try:
             schedule = get_notification_schedule()
-            if schedule["enabled"] and os.getenv("WHATSAPP_NOTIFICATIONS", "false").strip().lower() in {"1", "true", "yes", "sim"}:
-                today = datetime.now().astimezone().date().isoformat()
-                ok_routes = _send_routes(today)
+            now = datetime.now().astimezone()
+            in_business_hours = 9 <= now.hour < 17
+            whatsapp_enabled = os.getenv("WHATSAPP_NOTIFICATIONS", "false").strip().lower() in {"1", "true", "yes", "sim"}
+            if schedule["enabled"] and whatsapp_enabled and in_business_hours:
+                today = now.date().isoformat()
                 _ensure_proposals(limit=30)
-                count_4k, ok_4k = _send_proposals("4k", today, 1)
                 count_digital, ok_digital = _send_proposals("digital", today, 1)
-                if count_4k or count_digital or not ok_routes or not ok_4k or not ok_digital:
-                    logging.info(
-                        "Mapeador — ciclo WhatsApp: %s propostas 4K, %s de presença digital; rotas verificadas.",
-                        count_4k, count_digital
-                    )
+                if count_digital or not ok_digital:
+                    logging.info("Mapeador — %s proposta(s) Viral On enviada(s) ao grupo Leads.", count_digital)
         except Exception as exc:
             logging.warning("Erro na rotina contínua de notificações: %s", exc)
-        time.sleep(30)
+        time.sleep(60)
