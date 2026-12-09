@@ -1917,7 +1917,7 @@ def automatic_toggle():
         stop_prospecting_batch()
         _persist_whatsapp_notifications(False)
         set_notification_schedule(False, "00:00")
-    return redirect(url_for("automatic_mode", message=("Lote de 50 iniciado. Serão enviados somente novos estabelecimentos com WhatsApp público." if enabled else "Prospecção e envios automáticos pausados.")))
+    return redirect(url_for("automatic_mode", message=("Lote Vira On de 50 iniciado. Serão enviadas somente propostas de empresas novas com WhatsApp público confirmado." if enabled else "Prospecção e envios automáticos pausados.")))
 
 
 @app.post("/automatic/save")
@@ -2101,7 +2101,7 @@ def _background_research_loop() -> None:
                     found_count = 0
                     print(f"Mapeador automático — cidade fixa: {city_label} | público: alimentação para consumidor final | lote de até {batch_size}.")
                     for business_type in search_types:
-                        if found_count >= batch_size:
+                        if found_count >= batch_size or not get_automation_settings(db_path).get("enabled"):
                             break
                         query = f"{business_type} em {city_label} ES"
                         print(f"Mapeador automático — pesquisando no Google Maps: {query}")
@@ -2114,6 +2114,8 @@ def _background_research_loop() -> None:
                             found = [item for item in raw_found if not _is_distributor(item)]
                             print(f"Mapeador automático — {len(found)} resultado(s) novo(s) candidato(s) para registro; elegibilidade comercial será avaliada depois.")
                             for new_lead in found:
+                                if not get_automation_settings(db_path).get("enabled"):
+                                    break
                                 normalized = str(new_lead.get("link") or "").split("?")[0].rstrip("/")
                                 if not normalized or normalized in known_links:
                                     continue
