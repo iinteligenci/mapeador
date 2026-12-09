@@ -553,7 +553,9 @@ def _send_proposals(profile: str, today: str, daily_limit: int = 5, created_afte
             continue
         if profile == "4k" and not _is_4k_target(proposal):
             continue
-        if created_after and str(proposal.get("lead_created_at") or "") < created_after:
+        # Strictly newer than the batch start: excludes records created in the same
+        # SQLite timestamp second as activation, so historical leads cannot slip in.
+        if created_after and str(proposal.get("lead_created_at") or "") <= created_after:
             continue
         if _whatsapp(proposal):
             unique[lead_id] = proposal
