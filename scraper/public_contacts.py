@@ -9,8 +9,8 @@ import requests
 from bs4 import BeautifulSoup
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; MapeadorResearch/1.0)"}
-MAX_PAGES = 6
-CNPJ_RE = re.compile(r"(?<!\\d)(\\d{2}\\.?\\d{3}\\.?\\d{3}/?\\d{4}-?\\d{2})(?!\\d)")
+MAX_PAGES = 4
+CNPJ_RE = re.compile(r"(?<!\d)(\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2})(?!\d)")
 PHONE_RE = re.compile(r"(?:\+?55\s*)?(?:\(?\d{2}\)?\s*)?(?:9\s*)?\d{4}[-.\s]?\d{4}")
 ROLE_RE = re.compile(
     r"(?i)\b(propriet[aá]ri[oa]|fundador[a]?|s[oó]ci[oa](?:-fundador[a]?)?|"
@@ -57,7 +57,7 @@ def find_public_business_contacts(lead: dict[str, Any], max_pages: int = MAX_PAG
     try:
         parsed_base = urlparse(base)
         root_host = parsed_base.netloc.lower().removeprefix("www.")
-        first = requests.get(base, headers=HEADERS, timeout=8)
+        first = requests.get(base, headers=HEADERS, timeout=5)
         first.raise_for_status()
         if "text/html" not in first.headers.get("content-type", "").lower():
             result["contact_notes"].append("O site não disponibilizou HTML público para consulta.")
@@ -79,7 +79,7 @@ def find_public_business_contacts(lead: dict[str, Any], max_pages: int = MAX_PAG
             continue
         visited.add(url)
         try:
-            response = requests.get(url, headers=HEADERS, timeout=7)
+            response = requests.get(url, headers=HEADERS, timeout=4)
             response.raise_for_status()
             if "text/html" not in response.headers.get("content-type", "").lower():
                 continue
@@ -92,7 +92,7 @@ def find_public_business_contacts(lead: dict[str, Any], max_pages: int = MAX_PAG
         if not result["cnpj"]:
             cnpj_match = CNPJ_RE.search(text)
             if cnpj_match:
-                digits = re.sub(r"\\D", "", cnpj_match.group(1))
+                digits = re.sub(r"\D", "", cnpj_match.group(1))
                 if len(digits) == 14:
                     result["cnpj"] = digits
                     result["cnpj_source"] = response.url
@@ -107,6 +107,23 @@ def find_public_business_contacts(lead: dict[str, Any], max_pages: int = MAX_PAG
         for match in re.finditer(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", text):
             email = match.group(0).strip(".,;:")
             emails.append((email, response.url))
+
+        # Coleta links diretos de WhatsApp nos atributos HTML; não depende de IA.
+        whatsapp_link_values: list[str] = []
+        for tag in soup.find_all(True):
+            attrs = getattr(tag, "attrs", {}) or {}
+            for attr_value in attrs.values():
+                values = attr_value if isinstance(attr_value, list) else [attr_value]
+                for raw_value in values:
+                    candidate = str(raw_value or "").strip()
+                    if candidate and re.search(r"(?i)(wa\.me/|whatsapp\.com/(?:send|channel)|whatsapp://)", candidate):
+                        whatsapp_link_values.append(urljoin(response.url, candidate))
+        for whatsapp_link in whatsapp_link_values:
+            match = re.search(r"(?i)(?:wa\.me/|phone=|to=)(\+?\d{8,15})", whatsapp_link)
+            if match:
+                digits = re.sub(r"\D", "", match.group(1))
+                if len(digits) in (10, 11, 12, 13):
+                    whatsapps.append((digits, response.url))
 
         for anchor in soup.find_all("a", href=True):
             href = _clean(anchor.get("href"))
@@ -124,10 +141,6 @@ def find_public_business_contacts(lead: dict[str, Any], max_pages: int = MAX_PAG
                         whatsapps.append((number, response.url))
                     else:
                         phones.append((number, response.url))
-            if "wa.me/" in low or "api.whatsapp.com/send" in low or "whatsapp.com/send" in low:
-                digits = re.search(r"(?:wa\.me/|phone=)(\+?\d{8,15})", absolute, re.I)
-                if digits:
-                    whatsapps.append((digits.group(1), response.url))
             if urlparse(absolute).netloc.lower().removeprefix("www.") == root_host:
                 path = urlparse(absolute).path.lower()
                 if any(word in (path + " " + label.lower()) for word in (
