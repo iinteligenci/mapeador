@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from ai_agent.analyzer import analyze_lead_profiles
-from database.db import get_leads, get_proposals, init_db, save_proposal, update_public_contacts
+from database.db import get_leads, get_proposals, init_db, save_proposal, update_public_contacts, get_automation_settings, set_automation_settings
 from scraper.public_contacts import find_public_business_contacts
 from notifications.whatsapp_self import send_to_group
 
@@ -57,6 +57,15 @@ def _init_log() -> None:
         """)
         conn.execute("INSERT OR IGNORE INTO notification_schedule_settings(id, enabled, times_json) VALUES (1, 1, '[\"09:00\"]')")
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS prospecting_batches (
+                id INTEGER PRIMARY KEY CHECK(id=1),
+                active INTEGER NOT NULL DEFAULT 0,
+                started_at TEXT NOT NULL DEFAULT '',
+                target_count INTEGER NOT NULL DEFAULT 50
+            )
+        """)
+        conn.execute("INSERT OR IGNORE INTO prospecting_batches(id, active, started_at, target_count) VALUES (1, 0, '', 50)")
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS notification_schedule_runs (
                 run_date TEXT NOT NULL,
                 scheduled_time TEXT NOT NULL,
@@ -65,6 +74,35 @@ def _init_log() -> None:
             )
         """)
 
+
+
+def get_prospecting_batch() -> dict:
+    _init_log()
+    with _connect() as conn:
+        row = conn.execute("SELECT active, started_at, target_count FROM prospecting_batches WHERE id=1").fetchone()
+    return {"active": bool(row["active"]), "started_at": row["started_at"], "target_count": int(row["target_count"] or 50)} if row else {"active": False, "started_at": "", "target_count": 50}
+
+
+def start_prospecting_batch() -> None:
+    """Abre um lote novo; o marco temporal exclui todo o histórico anterior."""
+    _init_log()
+    with _connect() as conn:
+        conn.execute("UPDATE prospecting_batches SET active=1, started_at=CURRENT_TIMESTAMP, target_count=50 WHERE id=1")
+
+
+def stop_prospecting_batch() -> None:
+    _init_log()
+    with _connect() as conn:
+        conn.execute("UPDATE prospecting_batches SET active=0 WHERE id=1")
+
+
+def _batch_sent_count(started_at: str) -> int:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS n FROM notification_log WHERE category='proposal_digital' AND sent_at>=?",
+            (started_at,),
+        ).fetchone()
+    return int(row["n"] or 0)
 
 
 def get_notification_schedule() -> dict:
@@ -112,15 +150,14 @@ def _mark_schedule_run(today: str, scheduled_time: str) -> None:
 
 
 def run_scheduled_notifications() -> tuple[bool, str]:
-    """Verifica itens novos em cada horário configurado, sem repetir os já enviados."""
+    """Executa um envio pendente do lote ativo, sem janela de horário."""
     _init_log()
     today = datetime.now().astimezone().date().isoformat()
-    now = datetime.now().astimezone()
-    if not (9 <= now.hour < 17):
-        return False, "Envios permitidos somente entre 09:00 e 17:00."
-    _ensure_proposals(limit=30)
-    count_digital, ok_digital = _send_proposals("digital", today, 1)
-    return ok_digital, f"{count_digital} novos estabelecimentos com WhatsApp enviados ao grupo Leads."
+    batch = get_prospecting_batch()
+    if not batch.get("active"):
+        return False, "Não há lote de prospecção ativo."
+    count_digital, ok_digital = _send_proposals("digital", today, 1, created_after=batch.get("started_at"))
+    return ok_digital, f"{count_digital} novo(s) estabelecimento(s) com WhatsApp enviados ao grupo Leads."
 
 
 def _was_sent(event_key: str) -> bool:
@@ -505,7 +542,7 @@ def _ensure_proposals(limit: int = 15) -> None:
             logging.warning("Não foi possível preparar proposta para %s: %s", lead.get("name"), exc)
 
 
-def _send_proposals(profile: str, today: str, daily_limit: int = 5) -> tuple[int, bool]:
+def _send_proposals(profile: str, today: str, daily_limit: int = 5, created_after: str | None = None) -> tuple[int, bool]:
     label = "4K FOOD SERVICE" if profile == "4k" else "PRESENÇA DIGITAL"
     proposals = get_proposals(profile=profile, path=_db_path())
     # Only one proposal per establishment/profile; public WhatsApp is required, email is optional.
@@ -515,6 +552,8 @@ def _send_proposals(profile: str, today: str, daily_limit: int = 5) -> tuple[int
         if not lead_id or lead_id in unique or _is_distributor(proposal):
             continue
         if profile == "4k" and not _is_4k_target(proposal):
+            continue
+        if created_after and str(proposal.get("lead_created_at") or "") < created_after:
             continue
         if _whatsapp(proposal):
             unique[lead_id] = proposal
@@ -628,20 +667,38 @@ def run_proposals_now() -> tuple[bool, str]:
     return ok, detail
 
 def daily_notifications_loop() -> None:
-    """Envia propostas digitais inéditas ao grupo Leads somente entre 09h e 17h."""
+    """Drena o lote ativo de até 50 novos WhatsApps, sem janela de horário."""
     _init_log()
     while True:
         try:
-            schedule = get_notification_schedule()
-            now = datetime.now().astimezone()
-            in_business_hours = 9 <= now.hour < 17
+            batch = get_prospecting_batch()
+            settings = get_automation_settings(_db_path())
             whatsapp_enabled = os.getenv("WHATSAPP_NOTIFICATIONS", "false").strip().lower() in {"1", "true", "yes", "sim"}
-            if schedule["enabled"] and whatsapp_enabled and in_business_hours:
-                today = now.date().isoformat()
-                _ensure_proposals(limit=30)
-                count_digital, ok_digital = _send_proposals("digital", today, 1)
-                if count_digital or not ok_digital:
-                    logging.info("Mapeador — %s proposta(s) Viral On enviada(s) ao grupo Leads.", count_digital)
+            if batch["active"] and settings.get("enabled") and whatsapp_enabled:
+                sent_total = _batch_sent_count(batch["started_at"])
+                if sent_total >= batch["target_count"]:
+                    stop_prospecting_batch()
+                    set_automation_settings(False, settings.get("search_term") or "restaurantes em Vila Velha ES",
+                                             int(settings.get("batch_size") or 3), _db_path())
+                    os.environ["WHATSAPP_NOTIFICATIONS"] = "false"
+                    with _connect() as conn:
+                        conn.execute("UPDATE notification_schedule_settings SET enabled=0, updated_at=CURRENT_TIMESTAMP WHERE id=1")
+                    logging.info("Mapeador — lote concluído: %s/50 envios. Automação desligada.", sent_total)
+                else:
+                    today = datetime.now().astimezone().date().isoformat()
+                    count_digital, ok_digital = _send_proposals(
+                        "digital", today, 1, created_after=batch["started_at"]
+                    )
+                    if count_digital or not ok_digital:
+                        logging.info("Mapeador — lote Viral On: +%s envio(s); total %s/50.", count_digital, sent_total + count_digital)
+                    if sent_total + count_digital >= batch["target_count"]:
+                        stop_prospecting_batch()
+                        set_automation_settings(False, settings.get("search_term") or "restaurantes em Vila Velha ES",
+                                                 int(settings.get("batch_size") or 3), _db_path())
+                        os.environ["WHATSAPP_NOTIFICATIONS"] = "false"
+                        with _connect() as conn:
+                            conn.execute("UPDATE notification_schedule_settings SET enabled=0, updated_at=CURRENT_TIMESTAMP WHERE id=1")
+                        logging.info("Mapeador — lote de 50 concluído. Prospecção e WhatsApp desligados.")
         except Exception as exc:
-            logging.warning("Erro na rotina contínua de notificações: %s", exc)
-        time.sleep(60)
+            logging.warning("Erro na rotina contínua do lote de prospecção: %s", exc)
+        time.sleep(5)
