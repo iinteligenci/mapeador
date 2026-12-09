@@ -1,4 +1,4 @@
-"""Rotina diária de notificações para o grupo WhatsApp privado 'lembrar'."""
+"""Prospecção automática Vira On e envio de propostas ao grupo privado Leads."""
 from __future__ import annotations
 
 import json
@@ -12,8 +12,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from ai_agent.analyzer import analyze_lead_profiles
-from database.db import get_leads, get_proposals, init_db, save_proposal, update_public_contacts, get_automation_settings, set_automation_settings
-from scraper.public_contacts import find_public_business_contacts
+from database.db import get_leads, get_proposals, init_db, save_proposal, get_automation_settings, set_automation_settings
 from notifications.whatsapp_self import send_to_group
 
 
@@ -61,10 +60,14 @@ def _init_log() -> None:
                 id INTEGER PRIMARY KEY CHECK(id=1),
                 active INTEGER NOT NULL DEFAULT 0,
                 started_at TEXT NOT NULL DEFAULT '',
-                target_count INTEGER NOT NULL DEFAULT 50
+                target_count INTEGER NOT NULL DEFAULT 50,
+                started_after_lead_id INTEGER NOT NULL DEFAULT 0
             )
         """)
-        conn.execute("INSERT OR IGNORE INTO prospecting_batches(id, active, started_at, target_count) VALUES (1, 0, '', 50)")
+        conn.execute("INSERT OR IGNORE INTO prospecting_batches(id, active, started_at, target_count, started_after_lead_id) VALUES (1, 0, '', 50, 0)")
+        batch_columns = {row["name"] for row in conn.execute("PRAGMA table_info(prospecting_batches)").fetchall()}
+        if "started_after_lead_id" not in batch_columns:
+            conn.execute("ALTER TABLE prospecting_batches ADD COLUMN started_after_lead_id INTEGER NOT NULL DEFAULT 0")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS notification_schedule_runs (
                 run_date TEXT NOT NULL,
@@ -79,15 +82,30 @@ def _init_log() -> None:
 def get_prospecting_batch() -> dict:
     _init_log()
     with _connect() as conn:
-        row = conn.execute("SELECT active, started_at, target_count FROM prospecting_batches WHERE id=1").fetchone()
-    return {"active": bool(row["active"]), "started_at": row["started_at"], "target_count": int(row["target_count"] or 50)} if row else {"active": False, "started_at": "", "target_count": 50}
+        row = conn.execute(
+            "SELECT active, started_at, target_count, started_after_lead_id FROM prospecting_batches WHERE id=1"
+        ).fetchone()
+    return {
+        "active": bool(row["active"]),
+        "started_at": row["started_at"],
+        "target_count": int(row["target_count"] or 50),
+        "started_after_lead_id": int(row["started_after_lead_id"] or 0),
+    } if row else {
+        "active": False, "started_at": "", "target_count": 50, "started_after_lead_id": 0
+    }
 
 
 def start_prospecting_batch() -> None:
-    """Abre um lote novo; o marco temporal exclui todo o histórico anterior."""
+    """Inicia um lote novo usando o maior ID atual para excluir todo o histórico."""
     _init_log()
     with _connect() as conn:
-        conn.execute("UPDATE prospecting_batches SET active=1, started_at=CURRENT_TIMESTAMP, target_count=50 WHERE id=1")
+        row = conn.execute("SELECT COALESCE(MAX(id), 0) AS max_id FROM leads").fetchone()
+        watermark = int(row["max_id"] or 0)
+        conn.execute(
+            "UPDATE prospecting_batches SET active=1, started_at=CURRENT_TIMESTAMP, "
+            "target_count=50, started_after_lead_id=? WHERE id=1",
+            (watermark,),
+        )
 
 
 def stop_prospecting_batch() -> None:
@@ -96,11 +114,14 @@ def stop_prospecting_batch() -> None:
         conn.execute("UPDATE prospecting_batches SET active=0 WHERE id=1")
 
 
-def _batch_sent_count(started_at: str) -> int:
+def _batch_sent_count(started_after_lead_id: int) -> int:
+    """Conta apenas envios únicos de leads criados depois do início deste lote."""
     with _connect() as conn:
         row = conn.execute(
-            "SELECT COUNT(*) AS n FROM notification_log WHERE category='proposal_digital' AND sent_at>=?",
-            (started_at,),
+            "SELECT COUNT(*) AS n FROM notification_log "
+            "WHERE category='proposal_digital' AND event_key LIKE 'proposal:digital:%' "
+            "AND CAST(SUBSTR(event_key, LENGTH('proposal:digital:') + 1) AS INTEGER) > ?",
+            (int(started_after_lead_id or 0),),
         ).fetchone()
     return int(row["n"] or 0)
 
@@ -156,7 +177,7 @@ def run_scheduled_notifications() -> tuple[bool, str]:
     batch = get_prospecting_batch()
     if not batch.get("active"):
         return False, "Não há lote de prospecção ativo."
-    count_digital, ok_digital = _send_proposals("digital", today, 1, created_after=batch.get("started_at"))
+    count_digital, ok_digital = _send_proposals("digital", today, 1, created_after_id=batch.get("started_after_lead_id", 0))
     return ok_digital, f"{count_digital} novo(s) estabelecimento(s) com WhatsApp enviados ao grupo Leads."
 
 
@@ -339,44 +360,8 @@ def _neighborhood(lead: dict) -> str:
     return f"{neighborhood} — {city}" if city else neighborhood
 
 
-def _is_4k_competitor(lead: dict) -> bool:
-    """Varejistas alimentícios concorrentes: podem receber proposta digital, não oferta de revenda 4K."""
-    import unicodedata
-    text = unicodedata.normalize(
-        "NFKD", f"{lead.get('lead_name', lead.get('name', ''))} {lead.get('category', '')}"
-    ).encode("ascii", "ignore").decode("ascii").casefold()
-    text = re.sub(r"\s+", " ", text).strip()
-    markers = (
-        "acougue", "casa de carnes", "casa das carnes", "boutique de carnes",
-        "aviario", "casa de aves", "casa de frango", "aves e ovos", "casa de ovos",
-        "peixaria", "pescados", "mercado", "supermercado", "mercearia",
-        "hortifruti", "hortifrut", "sacolao", "emporio", "casa de frios",
-    )
-    return any(marker in text for marker in markers)
-
-
-def _is_4k_target(lead: dict) -> bool:
-    """Somente operações de alimentação que podem comprar insumos para revenda/preparo pela 4K."""
-    import unicodedata
-    text = unicodedata.normalize(
-        "NFKD", f"{lead.get('lead_name', lead.get('name', ''))} {lead.get('category', '')}"
-    ).encode("ascii", "ignore").decode("ascii").casefold()
-    text = re.sub(r"\s+", " ", text).strip()
-    if _is_distributor(lead) or _is_4k_competitor(lead):
-        return False
-    allowed = (
-        "restaurante", "restaurant", "bar ", "bar e", "bar&", "boteco", "pub",
-        "petiscaria", "petiscos", "gastrobar", "gastropub", "churrascaria",
-        "self service", "self-service", "buffet", "lanchonete", "hamburgueria",
-        "pizzaria", "cantina", "bistro", "bistrô", "cozinha profissional",
-        "cozinha industrial", "casa de massas", "rotisseria", "marmitaria",
-        "food truck", "cervejaria", "casa de eventos", "catering"
-    )
-    return any(term in text for term in allowed)
-
-
-def _is_distributor(lead: dict) -> bool:
-    """Mantém distribuidoras fora das notificações de prospecção e rotas de clientes."""
+def _is_distributor(lead: dict) -> bool:def _is_distributor(lead: dict) -> bool:
+    """Exclui atacadistas e distribuidores do público-alvo da Vira On."""
     import unicodedata
     text = unicodedata.normalize(
         "NFKD", f"{lead.get('name', '')} {lead.get('category', '')}"
@@ -390,246 +375,124 @@ def _is_distributor(lead: dict) -> bool:
     return any(marker in text for marker in markers)
 
 
-def _send_routes(today: str) -> bool:
-    """Envia rotas em lotes de 10 estabelecimentos inéditos por bairro/município."""
-    leads = [
-        item for item in get_leads(path=_db_path())
-        if item.get("status") == "in_person" and not _is_distributor(item)
-    ]
-    groups: dict[str, list[dict]] = {}
-    for lead in leads:
-        neighborhood = _neighborhood(lead)
-        if neighborhood.startswith("Bairro não identificado"):
-            continue
-        groups.setdefault(neighborhood, []).append(lead)
-
-    all_ok = True
-    with _connect() as conn:
-        for neighborhood, places in sorted(groups.items(), key=lambda item: item[0].casefold()):
-            route_key = "route:" + neighborhood.casefold()
-            legacy_key = "route:" + neighborhood.split(" — ", 1)[0].casefold()
-
-            # Migra notificações antigas: o registro antigo guarda a data do envio,
-            # então estabelecimentos cadastrados antes dele são considerados parte
-            # da rota já enviada. Os cadastrados depois continuam elegíveis.
-            if neighborhood.casefold().endswith(" — vila velha") and legacy_key != route_key:
-                old_route = conn.execute(
-                    "SELECT sent_date, sent_at FROM notification_log WHERE event_key IN (?, ?) "
-                    "ORDER BY sent_at DESC LIMIT 1",
-                    (route_key, legacy_key),
-                ).fetchone()
-            else:
-                old_route = conn.execute(
-                    "SELECT sent_date, sent_at FROM notification_log WHERE event_key=? "
-                    "ORDER BY sent_at DESC LIMIT 1",
-                    (route_key,),
-                ).fetchone()
-            if old_route:
-                sent_at = str(old_route["sent_at"] or "")
-                for place in places:
-                    lead_id = int(place.get("id") or 0)
-                    created_at = str(place.get("created_at") or "")
-                    if not lead_id or not created_at or created_at > sent_at:
-                        continue
-                    conn.execute(
-                        "INSERT OR IGNORE INTO notification_log(event_key, category, label, sent_date, sent_at) "
-                        "VALUES (?, 'route_place', ?, ?, ?)",
-                        (f"route_place:{neighborhood.casefold()}:{lead_id}", neighborhood, old_route["sent_date"], sent_at),
-                    )
-                conn.commit()
-
-            unsent = []
-            for place in sorted(places, key=lambda item: (str(item.get("name") or "").casefold(), int(item.get("id") or 0))):
-                lead_id = int(place.get("id") or 0)
-                if not lead_id:
-                    continue
-                place_key = f"route_place:{neighborhood.casefold()}:{lead_id}"
-                if not _was_sent(place_key):
-                    unsent.append(place)
-
-            # Não enviar uma rota incompleta: aguarda 10 estabelecimentos inéditos.
-            while len(unsent) >= 10:
-                batch = unsent[:10]
-                lines = [
-                    f"🗺️ ROTA DE VISITAS — {neighborhood.upper()}",
-                    f"Novos estabelecimentos neste envio: {len(batch)}",
-                    f"Total de estabelecimentos cadastrados no bairro: {len(places)}",
-                    "Somente locais ainda não enviados em rotas anteriores.",
-                    "",
-                ]
-                for place in batch:
-                    address = str(place.get("address") or "Endereço não identificado")
-                    maps_url = str(place.get("link") or (
-                        "https://www.google.com/maps/search/?api=1&query=" +
-                        quote(str(place.get("name") or "") + " " + address)
-                    ))
-                    lines.extend([
-                        f"• {place.get('name') or 'Estabelecimento'}",
-                        f"  Endereço: {address}",
-                        f"  Google Maps: {maps_url}",
-                        "",
-                    ])
-
-                ok, detail = send_to_group("\n".join(lines)[:10000])
-                if not ok:
-                    all_ok = False
-                    logging.warning("Rota do bairro %s não enviada: %s", neighborhood, detail)
-                    break
-
-                # Registra individualmente só depois da confirmação do envio.
-                for place in batch:
-                    lead_id = int(place.get("id") or 0)
-                    _mark_sent(
-                        f"route_place:{neighborhood.casefold()}:{lead_id}",
-                        "route_place",
-                        str(place.get("name") or lead_id),
-                        today,
-                    )
-                unsent = unsent[10:]
-
-    return all_ok
-
-
-def _eligible_lead(lead: dict) -> bool:
+def _eligible_lead(lead: dict) -> bool:def _eligible_lead(lead: dict) -> bool:
     """WhatsApp público é obrigatório; e-mail é opcional."""
     return bool(_whatsapp(lead))
 
 
-def _ensure_proposals(limit: int = 15) -> None:
-    """Gera propostas para leads com WhatsApp público; e-mail é opcional."""
+def _ensure_proposals(limit: int = 50, min_lead_id: int = 0) -> None:
+    """Gera exclusivamente propostas Vira On para novos leads com WhatsApp público confirmado."""
     leads = get_leads(path=_db_path())
-    proposals = get_proposals(path=_db_path())
-    existing = {(int(p.get("lead_id") or 0), str(p.get("profile") or "")) for p in proposals}
+    proposals = get_proposals(profile="digital", path=_db_path())
+    existing = {int(p.get("lead_id") or 0) for p in proposals}
     processed = 0
-    checked = 0
     for lead in leads:
+        lead_id = int(lead.get("id") or 0)
+        if lead_id <= int(min_lead_id or 0):
+            continue
         if processed >= limit:
             break
         if lead.get("status") in {"removed", "in_person"} or _is_distributor(lead):
             continue
-        checked += 1
-        print(
-            f"Mapeador — preparando propostas: registro {checked}; "
-            f"{lead.get('name') or 'estabelecimento sem nome'}; "
-            f"contato elegível={'sim' if _eligible_lead(lead) else 'não'}.",
-            flush=True,
-        )
-        # Não fazer scraping síncrono de sites nesta rotina manual: ele pode prender o
-        # diagnóstico por muito tempo. O worker de enriquecimento independente já cuida disso.
-        if not _eligible_lead(lead):
-            continue
-        eligible_profiles = ("4k", "digital") if _is_4k_target(lead) else ("digital",)
-        missing = [profile for profile in eligible_profiles if (int(lead["id"]), profile) not in existing]
-        if not missing:
+        whatsapp = _whatsapp(lead)
+        if not whatsapp or lead_id in existing:
             continue
         analysis_lead = {
             **lead,
-            "address": lead.get("address", ""),
-            "contact_whatsapp": _whatsapp(lead),
+            "contact_whatsapp": whatsapp,
             "contact_emails": _emails(lead.get("contact_emails")),
         }
         try:
-            analyses = analyze_lead_profiles(analysis_lead, missing)
-            for profile in missing:
-                if profile in analyses:
-                    save_proposal(
-                        int(lead["id"]), profile, "WhatsApp", _whatsapp(lead),
-                        str(lead.get("contact_source") or lead.get("link") or ""),
-                        analyses[profile], _db_path()
-                    )
+            analyses = analyze_lead_profiles(analysis_lead, ["digital"])
+            analysis = analyses.get("digital")
+            if not analysis:
+                continue
+            save_proposal(
+                lead_id, "digital", "WhatsApp", whatsapp,
+                str(lead.get("contact_source") or lead.get("link") or ""),
+                analysis, _db_path()
+            )
+            existing.add(lead_id)
             processed += 1
+            print(
+                f"Mapeador — proposta Vira On preparada: {lead.get('name') or lead_id}; "
+                f"WhatsApp público confirmado.",
+                flush=True,
+            )
         except Exception as exc:
-            logging.warning("Não foi possível preparar proposta para %s: %s", lead.get("name"), exc)
+            logging.warning("Não foi possível preparar proposta Vira On para %s: %s", lead.get("name"), exc)
 
 
-def _send_proposals(profile: str, today: str, daily_limit: int = 5, created_after: str | None = None) -> tuple[int, bool]:
-    label = "4K FOOD SERVICE" if profile == "4k" else "PRESENÇA DIGITAL"
-    proposals = get_proposals(profile=profile, path=_db_path())
-    # Only one proposal per establishment/profile; public WhatsApp is required, email is optional.
+def _send_proposals(
+    profile: str,
+    today: str,
+    daily_limit: int = 5,
+    created_after_id: int | None = None,
+) -> tuple[int, bool]:
+    """Envia propostas Vira On ao grupo Leads; nunca aborda diretamente a empresa."""
+    if profile != "digital":
+        return 0, True
+    proposals = get_proposals(profile="digital", path=_db_path())
     unique: dict[int, dict] = {}
     for proposal in proposals:
         lead_id = int(proposal.get("lead_id") or 0)
         if not lead_id or lead_id in unique or _is_distributor(proposal):
             continue
-        if profile == "4k" and not _is_4k_target(proposal):
-            continue
-        # Strictly newer than the batch start: excludes records created in the same
-        # SQLite timestamp second as activation, so historical leads cannot slip in.
-        if created_after and str(proposal.get("lead_created_at") or "") <= created_after:
+        if created_after_id is not None and lead_id <= int(created_after_id):
             continue
         if _whatsapp(proposal):
             unique[lead_id] = proposal
     unsent = [
         (lead_id, proposal)
         for lead_id, proposal in sorted(unique.items(), key=lambda item: (-int(item[1].get("score") or 0), item[0]))
-        if not _was_sent(f"proposal:{profile}:{lead_id}")
+        if not _was_sent(f"proposal:digital:{lead_id}")
     ]
-    # Envia as melhores propostas disponíveis sem exigir um lote de cinco.
-    # O chamador limita a quantidade por ciclo para evitar rajadas no WhatsApp.
     if not unsent or daily_limit <= 0:
         return 0, True
+
     sent_this_cycle = 0
     all_ok = True
     for lead_id, proposal in unsent[:daily_limit]:
-        event_key = f"proposal:{profile}:{lead_id}"
-        emails = _emails(proposal.get("contact_emails"))
-        email = emails[0] if emails else "Não encontrado"
+        event_key = f"proposal:digital:{lead_id}"
         whatsapp = _whatsapp(proposal)
         maps_url = str(proposal.get("maps_url") or "")
         if not maps_url:
             address = str(proposal.get("address") or "")
-            maps_url = "https://www.google.com/maps/search/?api=1&query=" + quote(str(proposal.get("lead_name") or "") + " " + address)
+            maps_url = "https://www.google.com/maps/search/?api=1&query=" + quote(
+                str(proposal.get("lead_name") or "") + " " + address
+            )
         message = "\n".join([
-            f"📨 PROPOSTA — {label}",
+            "📨 PROPOSTA — VIRA ON",
             f"Empresa: {proposal.get('lead_name') or 'Nome não identificado'}",
             f"Categoria: {proposal.get('category') or 'Não identificada'}",
-            f"WhatsApp público: {whatsapp}",
+            f"WhatsApp público confirmado: {whatsapp}",
             f"Endereço: {proposal.get('address') or 'Não identificado'}",
             f"Google Maps: {maps_url}",
             f"Prioridade preliminar: {proposal.get('score', 0)}/100",
             f"Justificativa: {proposal.get('justification') or 'Não informada'}",
             "",
-            "MENSAGEM SUGERIDA (rascunho; não enviada à empresa):",
+            "MENSAGEM SUGERIDA PELA VIRA ON (rascunho; não enviada à empresa):",
             str(proposal.get("message") or ""),
             "",
-            "Esta é uma proposta de prospecção para revisão. Não é uma rota de visitas.",
+            "Proposta enviada somente ao grupo interno Leads para revisão.",
         ])
-        target_group = "Leads" if profile == "digital" else None
-        ok, detail = send_to_group(message[:3500], target_group)
+        ok, detail = send_to_group(message[:3500], "Leads")
         if ok:
-            _mark_sent(event_key, "proposal_" + profile, str(proposal.get("lead_name") or lead_id), today)
+            _mark_sent(event_key, "proposal_digital", str(proposal.get("lead_name") or lead_id), today)
             sent_this_cycle += 1
         else:
             all_ok = False
-            logging.warning("Proposta %s para %s não enviada: %s", label, proposal.get("lead_name"), detail)
+            logging.warning("Proposta Vira On para %s não enviada: %s", proposal.get("lead_name"), detail)
     return sent_this_cycle, all_ok
 
 
-def send_eligible_routes_now() -> tuple[bool, str]:
-    """Envia somente bairros elegíveis, um por mensagem, respeitando o registro antirrepetição."""
-    _init_log()
-    today = datetime.now().astimezone().date().isoformat()
-    ok = _send_routes(today)
-    return ok, "Rotas por bairro verificadas; somente bairros com mais de 10 visitas ainda não notificados são enviados."
-
-
 def run_daily_notifications() -> tuple[bool, str]:
-    """Executa rotas primeiro e depois 5 propostas de cada perfil, sempre em mensagens separadas."""
+    """Executa um ciclo de propostas Vira On, sem rotas ou perfil 4K."""
     _init_log()
     today = datetime.now().astimezone().date().isoformat()
-    if _daily_complete(today):
-        return True, "Rotina diária já concluída."
-    ok = _send_routes(today)
-    _ensure_proposals(limit=15)
-    count_4k, ok_4k = _send_proposals("4k", today, 1)
-    count_digital, ok_digital = _send_proposals("digital", today, 1)
-    ok = ok and ok_4k and ok_digital
-    # Mark the date complete only when every attempted send succeeded.
-    # Successful individual messages are independently logged, so retries won't duplicate them.
-    if ok:
-        _mark_daily_complete(today)
-    return ok, f"Rotina {today}: {count_4k}/5 propostas 4K e {count_digital}/5 propostas de presença digital enviadas. Rotas elegíveis verificadas."
-
+    _ensure_proposals(limit=50)
+    sent, ok = _send_proposals("digital", today, 1)
+    return ok, f"Rotina Vira On: {sent} proposta(s) enviada(s) ao grupo Leads."
 
 
 def run_proposals_now() -> tuple[bool, str]:
@@ -651,8 +514,10 @@ def run_proposals_now() -> tuple[bool, str]:
         flush=True,
     )
 
-    _ensure_proposals(limit=30)
-    print("Mapeador — preparação de propostas concluída; verificando envios por perfil...", flush=True)
+    batch = get_prospecting_batch()
+    min_lead_id = int(batch.get("started_after_lead_id") or 0) if batch.get("active") else 0
+    _ensure_proposals(limit=50, min_lead_id=min_lead_id)
+    print("Mapeador — preparação de propostas Vira On concluída; verificando envios...", flush=True)
     proposals = get_proposals(profile="digital", path=_db_path())
     eligible = {}
     for proposal in proposals:
@@ -660,16 +525,16 @@ def run_proposals_now() -> tuple[bool, str]:
         if lead_id and lead_id not in eligible and not _is_distributor(proposal) and _whatsapp(proposal):
             eligible[lead_id] = proposal
     unsent = [lead_id for lead_id in eligible if not _was_sent(f"proposal:digital:{lead_id}")]
-    sent, ok = _send_proposals("digital", today, 1)
+    sent, ok = _send_proposals("digital", today, 1, created_after_id=min_lead_id if batch.get("active") else None)
     detail = (
         f"Banco analisado: {len(leads)} estabelecimentos válidos; "
         f"{leads_with_whatsapp_eligible} com número de WhatsApp público. "
-        f"Viral On: {len(eligible)} elegíveis, {len(unsent)} pendentes, {sent} enviados ao grupo Leads."
+        f"Vira On: {len(eligible)} elegíveis, {len(unsent)} pendentes, {sent} enviados ao grupo Leads."
     )
     return ok, detail
 
 def daily_notifications_loop() -> None:
-    """Drena o lote ativo de até 50 novos WhatsApps, sem janela de horário."""
+    """Envia um lead novo por ciclo até completar 50 propostas Vira On."""
     _init_log()
     while True:
         try:
@@ -677,30 +542,37 @@ def daily_notifications_loop() -> None:
             settings = get_automation_settings(_db_path())
             whatsapp_enabled = os.getenv("WHATSAPP_NOTIFICATIONS", "false").strip().lower() in {"1", "true", "yes", "sim"}
             if batch["active"] and settings.get("enabled") and whatsapp_enabled:
-                sent_total = _batch_sent_count(batch["started_at"])
+                watermark = int(batch.get("started_after_lead_id") or 0)
+                sent_total = _batch_sent_count(watermark)
+                if sent_total < batch["target_count"]:
+                    _ensure_proposals(limit=50, min_lead_id=watermark)
+                    today = datetime.now().astimezone().date().isoformat()
+                    sent_cycle, send_ok = _send_proposals(
+                        "digital", today, 1, created_after_id=watermark
+                    )
+                    sent_total = _batch_sent_count(watermark)
+                    if sent_cycle or not send_ok:
+                        logging.info(
+                            "Mapeador — lote Vira On: +%s envio(s); total %s/%s.",
+                            sent_cycle, sent_total, batch["target_count"]
+                        )
                 if sent_total >= batch["target_count"]:
                     stop_prospecting_batch()
-                    set_automation_settings(False, settings.get("search_term") or "restaurantes em Vila Velha ES",
-                                             int(settings.get("batch_size") or 3), _db_path())
+                    set_automation_settings(
+                        False,
+                        settings.get("search_term") or "restaurantes em Vila Velha ES",
+                        int(settings.get("batch_size") or 10),
+                        _db_path(),
+                    )
                     os.environ["WHATSAPP_NOTIFICATIONS"] = "false"
                     with _connect() as conn:
-                        conn.execute("UPDATE notification_schedule_settings SET enabled=0, updated_at=CURRENT_TIMESTAMP WHERE id=1")
-                    logging.info("Mapeador — lote concluído: %s/50 envios. Automação desligada.", sent_total)
-                else:
-                    today = datetime.now().astimezone().date().isoformat()
-                    count_digital, ok_digital = _send_proposals(
-                        "digital", today, 1, created_after=batch["started_at"]
+                        conn.execute(
+                            "UPDATE notification_schedule_settings SET enabled=0, updated_at=CURRENT_TIMESTAMP WHERE id=1"
+                        )
+                    logging.info(
+                        "Mapeador — lote Vira On concluído: %s/%s. Prospecção e WhatsApp desligados.",
+                        sent_total, batch["target_count"]
                     )
-                    if count_digital or not ok_digital:
-                        logging.info("Mapeador — lote Viral On: +%s envio(s); total %s/50.", count_digital, sent_total + count_digital)
-                    if sent_total + count_digital >= batch["target_count"]:
-                        stop_prospecting_batch()
-                        set_automation_settings(False, settings.get("search_term") or "restaurantes em Vila Velha ES",
-                                                 int(settings.get("batch_size") or 3), _db_path())
-                        os.environ["WHATSAPP_NOTIFICATIONS"] = "false"
-                        with _connect() as conn:
-                            conn.execute("UPDATE notification_schedule_settings SET enabled=0, updated_at=CURRENT_TIMESTAMP WHERE id=1")
-                        logging.info("Mapeador — lote de 50 concluído. Prospecção e WhatsApp desligados.")
         except Exception as exc:
-            logging.warning("Erro na rotina contínua do lote de prospecção: %s", exc)
+            logging.warning("Erro na rotina contínua do lote Vira On: %s", exc)
         time.sleep(5)
