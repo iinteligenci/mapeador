@@ -65,12 +65,14 @@ def _init_log() -> None:
                 watermark_initialized INTEGER NOT NULL DEFAULT 0
             )
         """)
-        conn.execute("INSERT OR IGNORE INTO prospecting_batches(id, active, started_at, target_count, started_after_lead_id, watermark_initialized) VALUES (1, 0, '', 50, 0, 0)")
+        # Migrate an existing database BEFORE any query or INSERT references
+        # the new columns. CREATE TABLE IF NOT EXISTS does not alter old tables.
         batch_columns = {row["name"] for row in conn.execute("PRAGMA table_info(prospecting_batches)").fetchall()}
         if "started_after_lead_id" not in batch_columns:
             conn.execute("ALTER TABLE prospecting_batches ADD COLUMN started_after_lead_id INTEGER NOT NULL DEFAULT 0")
         if "watermark_initialized" not in batch_columns:
             conn.execute("ALTER TABLE prospecting_batches ADD COLUMN watermark_initialized INTEGER NOT NULL DEFAULT 0")
+        conn.execute("INSERT OR IGNORE INTO prospecting_batches(id, active, started_at, target_count, started_after_lead_id, watermark_initialized) VALUES (1, 0, '', 50, 0, 0)")
         # Upgrade any batch that was already active before the lead-ID watermark existed.
         conn.execute(
             "UPDATE prospecting_batches SET started_after_lead_id="
