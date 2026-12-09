@@ -61,18 +61,22 @@ def _init_log() -> None:
                 active INTEGER NOT NULL DEFAULT 0,
                 started_at TEXT NOT NULL DEFAULT '',
                 target_count INTEGER NOT NULL DEFAULT 50,
-                started_after_lead_id INTEGER NOT NULL DEFAULT 0
+                started_after_lead_id INTEGER NOT NULL DEFAULT 0,
+                watermark_initialized INTEGER NOT NULL DEFAULT 0
             )
         """)
-        conn.execute("INSERT OR IGNORE INTO prospecting_batches(id, active, started_at, target_count, started_after_lead_id) VALUES (1, 0, '', 50, 0)")
+        conn.execute("INSERT OR IGNORE INTO prospecting_batches(id, active, started_at, target_count, started_after_lead_id, watermark_initialized) VALUES (1, 0, '', 50, 0, 0)")
         batch_columns = {row["name"] for row in conn.execute("PRAGMA table_info(prospecting_batches)").fetchall()}
         if "started_after_lead_id" not in batch_columns:
             conn.execute("ALTER TABLE prospecting_batches ADD COLUMN started_after_lead_id INTEGER NOT NULL DEFAULT 0")
-            # Migra lote antigo de forma conservadora: não deixa leads históricos entrarem nele.
-            conn.execute(
-                "UPDATE prospecting_batches SET started_after_lead_id="
-                "(SELECT COALESCE(MAX(id), 0) FROM leads) WHERE active=1"
-            )
+        if "watermark_initialized" not in batch_columns:
+            conn.execute("ALTER TABLE prospecting_batches ADD COLUMN watermark_initialized INTEGER NOT NULL DEFAULT 0")
+        # Upgrade any batch that was already active before the lead-ID watermark existed.
+        conn.execute(
+            "UPDATE prospecting_batches SET started_after_lead_id="
+            "(SELECT COALESCE(MAX(id), 0) FROM leads), watermark_initialized=1 "
+            "WHERE active=1 AND watermark_initialized=0"
+        )
         conn.execute("""
             CREATE TABLE IF NOT EXISTS notification_schedule_runs (
                 run_date TEXT NOT NULL,
@@ -108,7 +112,7 @@ def start_prospecting_batch() -> None:
         watermark = int(row["max_id"] or 0)
         conn.execute(
             "UPDATE prospecting_batches SET active=1, started_at=CURRENT_TIMESTAMP, "
-            "target_count=50, started_after_lead_id=? WHERE id=1",
+            "target_count=50, started_after_lead_id=?, watermark_initialized=1 WHERE id=1",
             (watermark,),
         )
 
