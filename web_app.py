@@ -1698,11 +1698,10 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
 @media(max-width:390px){.nav-group{grid-template-columns:1fr!important}.nav-group>span{grid-column:1!important}.stats{grid-template-columns:1fr!important}}
 
 </style></head><body><main>
-<h1>Modo automático</h1><p class="muted">O Mapeador pode pesquisar negócios, complementar dados públicos e criar rascunhos separados para cada canal de contato e para cada empresa. O computador e o Mapeador precisam permanecer ligados.</p>
+<h1>Automação Vira On</h1><p class="muted">O Mapeador pesquisa estabelecimentos de alimentação, procura WhatsApps públicos confirmados e prepara propostas da Vira On para o grupo interno Leads. O computador e o programa precisam permanecer ligados.</p>
 <nav class="nav" aria-label="Navegação principal">
  <div class="nav-group"><span>PROSPECÇÃO</span><a href="/">＋ Nova prospecção</a><a href="/history">▤ Estabelecimentos</a><a href="/distributors">🚚 Distribuidoras</a><a href="/removed">🚫 Removidos</a></div>
- <div class="nav-group"><span>CAMPO</span><a href="/visits">📍 Visitas presenciais</a><a href="/routes">🗺️ Rotas</a></div>
- <div class="nav-group"><span>COMERCIAL</span><a href="/campaigns">✉ Campanhas</a><a href="/proposals/4k">Propostas 4K</a><a href="/proposals/digital">Propostas presença digital</a></div>
+ <div class="nav-group"><span>COMERCIAL</span><a href="/campaigns">✉ Campanhas</a><a href="/proposals/digital">Propostas Vira On</a></div>
  <div class="nav-group"><span>AUTOMAÇÃO</span><a href="/automatic">⚙ Modo automático</a></div>
 </nav>
 {% if message %}<div class="panel alert {{ 'success' if message.startswith('OK:') or 'iniciado' in message else '' }}">{{ message }}</div>{% endif %}
