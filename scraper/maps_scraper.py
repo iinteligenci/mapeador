@@ -54,7 +54,7 @@ async def search_google_maps(term: str, limit: int = 10, exclude_links: set[str]
     results: list[dict[str, str]] = []
     excluded = {str(link).split("?")[0].rstrip("/") for link in (exclude_links or set()) if link}
     # Read extra cards so duplicates in the local history do not consume the requested result count.
-    scan_limit = min(60, max(limit * 5, limit + 10, len(excluded) + limit))
+    scan_limit = min(300, max(limit * 5, limit + 20, len(excluded) + limit))
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)
         context = await browser.new_context(locale="pt-BR", viewport={"width": 1365, "height": 900})
@@ -71,13 +71,20 @@ async def search_google_maps(term: str, limit: int = 10, exclude_links: set[str]
                 return []
 
             previous = -1
-            for _ in range(min(30, max(6, scan_limit // 2))):
+            stagnant_rounds = 0
+            for _ in range(min(80, max(10, scan_limit // 3))):
                 count = await feed.locator('div[role="article"]').count()
-                if count >= scan_limit or count == previous:
+                if count >= scan_limit:
                     break
+                if count == previous:
+                    stagnant_rounds += 1
+                    if stagnant_rounds >= 3:
+                        break
+                else:
+                    stagnant_rounds = 0
                 previous = count
                 await feed.evaluate("(el) => el.scrollBy(0, el.clientHeight)")
-                await page.wait_for_timeout(800)
+                await page.wait_for_timeout(1000)
 
             cards = await feed.locator('div[role="article"]').all()
             candidates: list[dict[str, str]] = []
@@ -145,8 +152,9 @@ async def search_google_maps(term: str, limit: int = 10, exclude_links: set[str]
                         continue
                 return ""
 
-            # Enrich a small batch only; the list view itself remains useful if detail pages stall.
-            for lead in candidates[:min(limit, 5)]:
+            # Open up to 10 detail pages so phone, site and address data are captured.
+            detail_limit = min(limit, 10)
+            for lead in candidates[:detail_limit]:
                 try:
                     if not await _goto_with_retries(page, lead["link"], timeout=12000):
                         results.append(lead)
@@ -191,7 +199,7 @@ async def search_google_maps(term: str, limit: int = 10, exclude_links: set[str]
                 results.append(lead)
             # Mantém os cartões restantes mesmo quando não abrimos suas fichas detalhadas.
             # Assim uma ficha lenta não elimina resultados já coletados da pesquisa.
-            results.extend(candidates[min(limit, 5):limit])
+            results.extend(candidates[detail_limit:limit])
         finally:
             await context.close()
             await browser.close()
