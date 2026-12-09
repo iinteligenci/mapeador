@@ -90,11 +90,11 @@ def init_db(path: str | None = None) -> None:
             CREATE TABLE IF NOT EXISTS automation_settings (
                 id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0,
                 search_term TEXT NOT NULL DEFAULT 'restaurantes em Vila Velha ES',
-                batch_size INTEGER NOT NULL DEFAULT 3,
+                batch_size INTEGER NOT NULL DEFAULT 10,
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
         """)
-        conn.execute("INSERT OR IGNORE INTO automation_settings(id, enabled, search_term, batch_size) VALUES (1, 0, 'restaurantes em Vila Velha ES', 3)")
+        conn.execute("INSERT OR IGNORE INTO automation_settings(id, enabled, search_term, batch_size) VALUES (1, 0, 'restaurantes em Vila Velha ES', 10)")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS proposals (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, lead_id INTEGER NOT NULL,
@@ -315,10 +315,10 @@ def get_automation_settings(path: str | None = None) -> dict[str, Any]:
     init_db(path)
     with _connect(path) as conn:
         row = conn.execute("SELECT * FROM automation_settings WHERE id=1").fetchone()
-        return dict(row) if row else {"enabled": 0, "search_term": "restaurantes em Vila Velha ES", "batch_size": 3}
+        return dict(row) if row else {"enabled": 0, "search_term": "restaurantes em Vila Velha ES", "batch_size": 10}
 
 
-def set_automation_settings(enabled: bool, search_term: str, batch_size: int = 3, path: str | None = None) -> None:
+def set_automation_settings(enabled: bool, search_term: str, batch_size: int = 10, path: str | None = None) -> None:
     init_db(path)
     term = str(search_term or "").strip()
     if not term:
