@@ -369,7 +369,7 @@ def _neighborhood(lead: dict) -> str:
     return f"{neighborhood} — {city}" if city else neighborhood
 
 
-def _is_distributor(lead: dict) -> bool:def _is_distributor(lead: dict) -> bool:
+def _is_distributor(lead: dict) -> bool:
     """Exclui atacadistas e distribuidores do público-alvo da Vira On."""
     import unicodedata
     text = unicodedata.normalize(
@@ -384,7 +384,7 @@ def _is_distributor(lead: dict) -> bool:def _is_distributor(lead: dict) -> bool:
     return any(marker in text for marker in markers)
 
 
-def _eligible_lead(lead: dict) -> bool:def _eligible_lead(lead: dict) -> bool:
+def _eligible_lead(lead: dict) -> bool:
     """WhatsApp público é obrigatório; e-mail é opcional."""
     return bool(_whatsapp(lead))
 
