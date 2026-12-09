@@ -2209,9 +2209,8 @@ def _background_research_loop() -> None:
                     update_public_contacts(int(saved["id"]), contacts, db_path)
                     update_business_identity(int(saved["id"]), contacts.get("cnpj", ""),
                                              contacts.get("cnpj_source", ""), db_path)
-                    # A pesquisa profunda de site/cardápio era redundante para a meta deste lote
-                    # e atrasava a descoberta do WhatsApp. Mantém apenas os dados já obtidos pela
-                    # busca pública de contatos e pela pesquisa AI desta empresa.
+                    # A pesquisa profunda de site/cardápio é dispensável para a meta deste lote.
+                    # Mantém apenas os dados obtidos na página pública e nos contatos extraídos.
                     research = {
                         "instagram": "",
                         "menu_url": saved.get("menu_url", ""),
