@@ -47,6 +47,12 @@ def _init_log() -> None:
             )
         """)
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS notification_send_claims (
+                event_key TEXT PRIMARY KEY,
+                claimed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS notification_schedule_settings (
                 id INTEGER PRIMARY KEY CHECK (id=1),
                 enabled INTEGER NOT NULL DEFAULT 1,
@@ -203,6 +209,24 @@ def _mark_sent(event_key: str, category: str, label: str, today: str) -> None:
             "INSERT OR IGNORE INTO notification_log(event_key, category, label, sent_date) VALUES (?, ?, ?, ?)",
             (event_key, category, label, today),
         )
+
+
+def _claim_send(event_key: str) -> bool:
+    """Reserva atomicamente um envio para impedir concorrência entre os dois workers."""
+    with _connect() as conn:
+        conn.execute(
+            "DELETE FROM notification_send_claims WHERE claimed_at < datetime('now', '-10 minutes')"
+        )
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO notification_send_claims(event_key) VALUES (?)",
+            (event_key,),
+        )
+        return cur.rowcount == 1
+
+
+def _release_send_claim(event_key: str) -> None:
+    with _connect() as conn:
+        conn.execute("DELETE FROM notification_send_claims WHERE event_key=?", (event_key,))
 
 
 def _count_sent_today(category: str, today: str) -> int:
@@ -468,6 +492,8 @@ def _send_proposals(
     all_ok = True
     for lead_id, proposal in unsent[:daily_limit]:
         event_key = f"proposal:digital:{lead_id}"
+        if _was_sent(event_key) or not _claim_send(event_key):
+            continue
         whatsapp = _whatsapp(proposal)
         maps_url = str(proposal.get("maps_url") or "")
         if not maps_url:
@@ -490,13 +516,16 @@ def _send_proposals(
             "",
             "Proposta enviada somente ao grupo interno Leads para revisão.",
         ])
-        ok, detail = send_to_group(message[:3500], "Leads")
-        if ok:
-            _mark_sent(event_key, "proposal_digital", str(proposal.get("lead_name") or lead_id), today)
-            sent_this_cycle += 1
-        else:
-            all_ok = False
-            logging.warning("Proposta Vira On para %s não enviada: %s", proposal.get("lead_name"), detail)
+        try:
+            ok, detail = send_to_group(message[:3500], "Leads")
+            if ok:
+                _mark_sent(event_key, "proposal_digital", str(proposal.get("lead_name") or lead_id), today)
+                sent_this_cycle += 1
+            else:
+                all_ok = False
+                logging.warning("Proposta Vira On para %s não enviada: %s", proposal.get("lead_name"), detail)
+        finally:
+            _release_send_claim(event_key)
     return sent_this_cycle, all_ok
 
 
