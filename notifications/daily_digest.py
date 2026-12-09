@@ -53,6 +53,13 @@ def _init_log() -> None:
             )
         """)
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS prospecting_batch_send_slots (
+                event_key TEXT PRIMARY KEY,
+                started_after_lead_id INTEGER NOT NULL,
+                claimed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS notification_schedule_settings (
                 id INTEGER PRIMARY KEY CHECK (id=1),
                 enabled INTEGER NOT NULL DEFAULT 1,
@@ -227,6 +234,37 @@ def _claim_send(event_key: str) -> bool:
 def _release_send_claim(event_key: str) -> None:
     with _connect() as conn:
         conn.execute("DELETE FROM notification_send_claims WHERE event_key=?", (event_key,))
+
+
+def _claim_batch_send_slot(event_key: str, watermark: int, target_count: int = 50) -> bool:
+    """Reserva uma das vagas do lote atomicamente, somando envios concluídos e reservas ativas."""
+    with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "DELETE FROM prospecting_batch_send_slots WHERE claimed_at < datetime('now', '-10 minutes')"
+        )
+        sent = conn.execute(
+            "SELECT COUNT(*) AS n FROM notification_log "
+            "WHERE category='proposal_digital' AND event_key LIKE 'proposal:digital:%' "
+            "AND CAST(SUBSTR(event_key, LENGTH('proposal:digital:') + 1) AS INTEGER) > ?",
+            (int(watermark or 0),),
+        ).fetchone()
+        reserved = conn.execute(
+            "SELECT COUNT(*) AS n FROM prospecting_batch_send_slots WHERE started_after_lead_id=?",
+            (int(watermark or 0),),
+        ).fetchone()
+        if int(sent["n"] or 0) + int(reserved["n"] or 0) >= int(target_count):
+            return False
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO prospecting_batch_send_slots(event_key, started_after_lead_id) VALUES (?, ?)",
+            (event_key, int(watermark or 0)),
+        )
+        return cur.rowcount == 1
+
+
+def _release_batch_send_slot(event_key: str) -> None:
+    with _connect() as conn:
+        conn.execute("DELETE FROM prospecting_batch_send_slots WHERE event_key=?", (event_key,))
 
 
 def _count_sent_today(category: str, today: str) -> int:
@@ -494,6 +532,12 @@ def _send_proposals(
         event_key = f"proposal:digital:{lead_id}"
         if _was_sent(event_key) or not _claim_send(event_key):
             continue
+        batch_slot_claimed = False
+        if created_after_id is not None:
+            batch_slot_claimed = _claim_batch_send_slot(event_key, int(created_after_id), 50)
+            if not batch_slot_claimed:
+                _release_send_claim(event_key)
+                continue
         whatsapp = _whatsapp(proposal)
         maps_url = str(proposal.get("maps_url") or "")
         if not maps_url:
@@ -525,6 +569,8 @@ def _send_proposals(
                 all_ok = False
                 logging.warning("Proposta Vira On para %s não enviada: %s", proposal.get("lead_name"), detail)
         finally:
+            if batch_slot_claimed:
+                _release_batch_send_slot(event_key)
             _release_send_claim(event_key)
     return sent_this_cycle, all_ok
 
