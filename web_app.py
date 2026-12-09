@@ -2134,6 +2134,12 @@ def _background_research_loop() -> None:
             # Enriquecimento independente: continua mesmo com novas pesquisas desligadas.
             # Refresh records and continuously drain every due enrichment task.
             records = get_leads(path=db_path)
+            # Prioriza apenas leads recém-criados no lote ativo; nunca varre o histórico antigo.
+            active_batch = get_prospecting_batch()
+            if active_batch.get("active"):
+                watermark = int(active_batch.get("started_after_lead_id") or 0)
+                records = [item for item in records if int(item.get("id") or 0) > watermark]
+            records.sort(key=lambda item: int(item.get("id") or 0), reverse=True)
             processed = 0
             for saved in records:
                 if saved.get("status") in {"removed", "in_person"} or _is_distributor(saved):
@@ -2189,19 +2195,18 @@ def _background_research_loop() -> None:
                     update_public_contacts(int(saved["id"]), contacts, db_path)
                     update_business_identity(int(saved["id"]), contacts.get("cnpj", ""),
                                              contacts.get("cnpj_source", ""), db_path)
-                    research = research_public_site({
-                        **saved,
-                        "website": saved.get("website") or ai_research.get("website", ""),
+                    # A pesquisa profunda de site/cardápio era redundante para a meta deste lote
+                    # e atrasava a descoberta do WhatsApp. Mantém apenas os dados já obtidos pela
+                    # busca pública de contatos e pela pesquisa AI desta empresa.
+                    research = {
+                        "instagram": ai_research.get("instagram", ""),
                         "menu_url": ai_research.get("menu_url") or saved.get("menu_url", ""),
-                    })
-                    if ai_research.get("instagram") and not research.get("instagram"):
-                        research["instagram"] = ai_research["instagram"]
-                    if ai_research.get("menu_url") and not research.get("menu_url"):
-                        research["menu_url"] = ai_research["menu_url"]
-                    if ai_research.get("notes"):
-                        research.setdefault("research_notes", []).extend(ai_research["notes"])
-                    if ai_research.get("sources"):
-                        research.setdefault("sources", []).extend(ai_research["sources"])
+                        "channels": [],
+                        "menu_items": [],
+                        "public_platforms": [],
+                        "research_notes": list(ai_research.get("notes") or []),
+                        "sources": list(ai_research.get("sources") or []),
+                    }
                     whatsapp_values = list(contacts.get("contact_whatsapps") or [])
                     if contacts.get("contact_whatsapp"):
                         whatsapp_values.append(contacts["contact_whatsapp"])
