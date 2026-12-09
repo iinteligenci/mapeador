@@ -542,7 +542,6 @@ def _send_proposals(profile: str, today: str, daily_limit: int = 5) -> tuple[int
             f"📨 PROPOSTA — {label}",
             f"Empresa: {proposal.get('lead_name') or 'Nome não identificado'}",
             f"Categoria: {proposal.get('category') or 'Não identificada'}",
-            f"E-mail público: {email}",
             f"WhatsApp público: {whatsapp}",
             f"Endereço: {proposal.get('address') or 'Não identificado'}",
             f"Google Maps: {maps_url}",
@@ -613,27 +612,19 @@ def run_proposals_now() -> tuple[bool, str]:
 
     _ensure_proposals(limit=30)
     print("Mapeador — preparação de propostas concluída; verificando envios por perfil...", flush=True)
-    counts = {}
-    for profile in ("4k", "digital"):
-        proposals = get_proposals(profile=profile, path=_db_path())
-        eligible = {}
-        for proposal in proposals:
-            lead_id = int(proposal.get("lead_id") or 0)
-            if lead_id and lead_id not in eligible and not _is_distributor(proposal):
-                if _whatsapp(proposal):
-                    eligible[lead_id] = proposal
-        unsent = [lead_id for lead_id in eligible if not _was_sent(f"proposal:{profile}:{lead_id}")]
-        sent, ok = _send_proposals(profile, today, 1)
-        counts[profile] = {"eligible": len(eligible), "unsent": len(unsent), "sent": sent, "ok": ok}
-
+    proposals = get_proposals(profile="digital", path=_db_path())
+    eligible = {}
+    for proposal in proposals:
+        lead_id = int(proposal.get("lead_id") or 0)
+        if lead_id and lead_id not in eligible and not _is_distributor(proposal) and _whatsapp(proposal):
+            eligible[lead_id] = proposal
+    unsent = [lead_id for lead_id in eligible if not _was_sent(f"proposal:digital:{lead_id}")]
+    sent, ok = _send_proposals("digital", today, 1)
     detail = (
         f"Banco analisado: {len(leads)} estabelecimentos válidos; "
-        f"{leads_with_email} com e-mail (opcional), {leads_with_whatsapp} com WhatsApp e "
-        f"{leads_with_whatsapp_eligible} elegíveis pelo WhatsApp. "
-        f"4K: {counts['4k']['eligible']} elegíveis, {counts['4k']['unsent']} pendentes, {counts['4k']['sent']} enviados. "
-        f"Presença digital: {counts['digital']['eligible']} elegíveis, {counts['digital']['unsent']} pendentes, {counts['digital']['sent']} enviados."
+        f"{leads_with_whatsapp_eligible} com número de WhatsApp público. "
+        f"Viral On: {len(eligible)} elegíveis, {len(unsent)} pendentes, {sent} enviados ao grupo Leads."
     )
-    ok = counts["4k"]["ok"] and counts["digital"]["ok"]
     return ok, detail
 
 def daily_notifications_loop() -> None:
