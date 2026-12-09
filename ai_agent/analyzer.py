@@ -139,8 +139,9 @@ def analyze_lead_profiles(lead: dict[str, Any], profiles: list[str], custom_offe
                 offer_name = "fornecimento de alimentos da 4K Food Service"
                 reason = f"Triagem automática sem IA: categoria {category}; "
             else:
-                offer_name = "serviços de presença digital"
+                offer_name = "serviços de presença digital da Vira On"
                 reason = f"Triagem automática sem IA: categoria {category}; "
+            sender = "4K Food Service" if profile == "4k" else "Vira On"
             results[profile] = {
                 "score": 55 if has_contact else 40,
                 "justificativa": reason + (
@@ -148,7 +149,7 @@ def analyze_lead_profiles(lead: dict[str, Any], profiles: list[str], custom_offe
                     else "faltam canais públicos de contato confirmados."
                 ),
                 "mensagem": (
-                    f"Olá! Tudo bem? Sou da [NOME DA SUA EMPRESA]. "
+                    f"Olá! Tudo bem? Sou da {sender}. "
                     f"Gostaria de apresentar {offer_name} para {name}. "
                     "Posso enviar uma breve apresentação?"
                 ),
@@ -195,7 +196,8 @@ catálogo ou canais digitais relevantes, qualidade/consistência dos dados e pos
 curta e pertinente. Não premie simplesmente o tamanho da empresa nem penalize automaticamente dados ausentes.
 Na justificativa, cite os sinais positivos e a principal incerteza. Evite afirmar que um contato responderá.
 Mensagem respeitosa, individualizada, curta (máximo 65 palavras), sem pressão, terminando em pergunta simples.
-Use [NOME DA SUA EMPRESA] como marcador. Não ofereça descontos nem condições não informadas.
+Para o perfil digital, identifique a agência como "Vira On" e não use marcador genérico de nome.
+Não ofereça descontos nem condições não informadas.
 Oferta complementar informada pelo usuário: {custom_offer or "nenhuma"}
 Empresa/dados públicos: {json.dumps(safe_lead, ensure_ascii=False)}
 Retorne SOMENTE JSON válido, com estas chaves e nenhum texto fora do JSON:
