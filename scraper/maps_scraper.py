@@ -54,14 +54,14 @@ async def search_google_maps(term: str, limit: int = 10, exclude_links: set[str]
     results: list[dict[str, str]] = []
     excluded = {str(link).split("?")[0].rstrip("/") for link in (exclude_links or set()) if link}
     # Read extra cards so duplicates in the local history do not consume the requested result count.
-    scan_limit = min(300, max(limit * 5, limit + 20, len(excluded) + limit))
+    scan_limit = min(100, max(limit * 2, limit + 15))
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)
         context = await browser.new_context(locale="pt-BR", viewport={"width": 1365, "height": 900})
         page = await context.new_page()
         try:
             search_url = f"https://www.google.com/maps/search/{quote_plus(term)}"
-            if not await _goto_with_retries(page, search_url, timeout=18000):
+            if not await _goto_with_retries(page, search_url, timeout=10000):
                 return []
             feed = page.locator('div[role="feed"]')
             try:
@@ -72,7 +72,7 @@ async def search_google_maps(term: str, limit: int = 10, exclude_links: set[str]
 
             previous = -1
             stagnant_rounds = 0
-            for _ in range(min(80, max(10, scan_limit // 3))):
+            for _ in range(min(35, max(8, scan_limit // 3))):
                 count = await feed.locator('div[role="article"]').count()
                 if count >= scan_limit:
                     break
@@ -84,7 +84,7 @@ async def search_google_maps(term: str, limit: int = 10, exclude_links: set[str]
                     stagnant_rounds = 0
                 previous = count
                 await feed.evaluate("(el) => el.scrollBy(0, el.clientHeight)")
-                await page.wait_for_timeout(1000)
+                await page.wait_for_timeout(350)
 
             cards = await feed.locator('div[role="article"]').all()
             candidates: list[dict[str, str]] = []
@@ -153,14 +153,14 @@ async def search_google_maps(term: str, limit: int = 10, exclude_links: set[str]
                 return ""
 
             # Open up to 10 detail pages so phone, site and address data are captured.
-            detail_limit = min(limit, 10)
+            detail_limit = min(limit, 8)
             for lead in candidates[:detail_limit]:
                 try:
-                    if not await _goto_with_retries(page, lead["link"], timeout=12000):
+                    if not await _goto_with_retries(page, lead["link"], timeout=9000):
                         results.append(lead)
                         continue
                     try:
-                        await page.locator("h1").first.wait_for(timeout=7000)
+                        await page.locator("h1").first.wait_for(timeout=3500)
                     except PlaywrightTimeoutError:
                         logger.debug("Título do estabelecimento não carregou: %s", lead["name"])
                     # Maps has changed the DOM over time; use several selector and text fallbacks.
@@ -189,6 +189,16 @@ async def search_google_maps(term: str, limit: int = 10, exclude_links: set[str]
                     website_link = page.locator('a[data-item-id="authority"]').first
                     if await website_link.count():
                         lead["website"] = _clean(await website_link.get_attribute("href"))
+                    # Se a ficha do Maps expuser um link direto de WhatsApp, captura o número publicado.
+                    whatsapp_link = page.locator(
+                        'a[href*="wa.me/"], a[href*="whatsapp.com/send"], a[href*="api.whatsapp.com"]'
+                    ).first
+                    if await whatsapp_link.count():
+                        whatsapp_href = _clean(await whatsapp_link.get_attribute("href"))
+                        whatsapp_match = re.search(r"(?:wa\\.me/|phone=|to=)(\\+?\\d{8,15})", whatsapp_href, re.I)
+                        if whatsapp_match:
+                            lead["whatsapp"] = whatsapp_match.group(1)
+                            lead["whatsapp_source"] = lead["link"]
                     menu_link = page.locator(
                         'a[data-item-id*="menu"], a[aria-label*="Cardápio"], a[aria-label*="Menu"]'
                     ).first
