@@ -2173,7 +2173,12 @@ def _background_research_loop() -> None:
                     contacts_incomplete and checked_at < datetime.now() - timedelta(hours=24)
                 )
                 # Um WhatsApp capturado diretamente no Maps ainda precisa gerar sua proposta.
-                proposal_missing = has_public_whatsapp and int(saved.get("id") or 0) not in existing_digital_proposals
+                proposal_missing = (
+                    bool(active_batch.get("active"))
+                    and has_public_whatsapp
+                    and int(saved.get("id") or 0) > int(active_batch.get("started_after_lead_id") or 0)
+                    and int(saved.get("id") or 0) not in existing_digital_proposals
+                )
                 if not contacts_due and not proposal_missing:
                     continue
                 # Count attempts, not only successes, so failures do not block later records.
