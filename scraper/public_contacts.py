@@ -118,6 +118,15 @@ def find_public_business_contacts(lead: dict[str, Any], max_pages: int = MAX_PAG
                     candidate = str(raw_value or "").strip()
                     if candidate and re.search(r"(?i)(wa\.me/|whatsapp\.com/(?:send|channel)|whatsapp://)", candidate):
                         whatsapp_link_values.append(urljoin(response.url, candidate))
+                    elif candidate and re.search(r"(?i)(?:whats?app|whats app|\bzap\b)", candidate):
+                        labelled_number = re.search(
+                            r"(?i)(?:\+?55\s*)?(?:\(?\d{2}\)?\s*)?(?:9\s*)?\d{4}[-.\s]?\d{4}",
+                            candidate,
+                        )
+                        if labelled_number:
+                            number = re.sub(r"\D", "", labelled_number.group(0))
+                            if len(number) in (10, 11, 12, 13):
+                                whatsapps.append((number, response.url))
         for whatsapp_link in whatsapp_link_values:
             match = re.search(r"(?i)(?:wa\.me/|phone=|to=)(\+?\d{8,15})", whatsapp_link)
             if match:
