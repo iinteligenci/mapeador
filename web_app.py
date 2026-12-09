@@ -22,7 +22,7 @@ from scraper.maps_scraper import search_google_maps, fetch_place_address
 from scraper.public_contacts import find_public_business_contacts
 from scraper.site_research import research_public_site
 from notifications.whatsapp_self import send_to_self
-from notifications.daily_digest import daily_notifications_loop, run_proposals_now, _neighborhood, get_notification_schedule, set_notification_schedule, get_prospecting_batch, start_prospecting_batch, stop_prospecting_batch
+from notifications.daily_digest import daily_notifications_loop, run_proposals_now, send_proposal_for_new_lead, _neighborhood, get_notification_schedule, set_notification_schedule, get_prospecting_batch, start_prospecting_batch, stop_prospecting_batch
 
 load_dotenv()
 
@@ -1908,8 +1908,9 @@ def automatic_toggle():
     set_automation_settings(enabled, settings.get("search_term") or "restaurantes em Vila Velha ES",
                             10, db_path)
     if enabled:
-        # O botão principal inicia um novo lote de 50, sem exigir outro controle.
-        start_prospecting_batch()
+        # Não reinicia nem troca o marco de um lote que já está ativo.
+        if not get_prospecting_batch().get("active"):
+            start_prospecting_batch()
         _persist_whatsapp_notifications(True)
         set_notification_schedule(True, "00:00")
     else:
@@ -2228,6 +2229,14 @@ def _background_research_loop() -> None:
                                     analysis, db_path
                                 )
                             update_analysis(int(saved["id"]), analysis, db_path)
+                            # Assim que o WhatsApp público é confirmado e a proposta salva,
+                            # envia imediatamente ao grupo interno antes de pesquisar o próximo lead.
+                            try:
+                                sent_now, send_ok, send_detail = send_proposal_for_new_lead(int(saved["id"]))
+                                if sent_now:
+                                    print(f"Mapeador automático — proposta enviada imediatamente: {saved.get('name') or saved['id']}.", flush=True)
+                            except Exception as send_exc:
+                                print(f"Mapeador automático — envio imediato de {saved.get('name') or saved['id']}: {type(send_exc).__name__}: {send_exc}", flush=True)
                 except Exception as exc:
                     print(f"Mapeador automático — {saved.get('name','estabelecimento')}: {type(exc).__name__}: {exc}")
                 # No per-cycle cap: continue to the next due establishment immediately.
