@@ -68,6 +68,11 @@ def _init_log() -> None:
         batch_columns = {row["name"] for row in conn.execute("PRAGMA table_info(prospecting_batches)").fetchall()}
         if "started_after_lead_id" not in batch_columns:
             conn.execute("ALTER TABLE prospecting_batches ADD COLUMN started_after_lead_id INTEGER NOT NULL DEFAULT 0")
+            # Migra lote antigo de forma conservadora: não deixa leads históricos entrarem nele.
+            conn.execute(
+                "UPDATE prospecting_batches SET started_after_lead_id="
+                "(SELECT COALESCE(MAX(id), 0) FROM leads) WHERE active=1"
+            )
         conn.execute("""
             CREATE TABLE IF NOT EXISTS notification_schedule_runs (
                 run_date TEXT NOT NULL,
@@ -487,7 +492,7 @@ def _send_proposals(
 
 
 def run_daily_notifications() -> tuple[bool, str]:
-    """Executa um ciclo de propostas Vira On, sem rotas ou perfil 4K."""
+    """Executa um ciclo de propostas Vira On."""
     _init_log()
     today = datetime.now().astimezone().date().isoformat()
     _ensure_proposals(limit=50)
@@ -565,6 +570,21 @@ def daily_notifications_loop() -> None:
                         _db_path(),
                     )
                     os.environ["WHATSAPP_NOTIFICATIONS"] = "false"
+                    env_path = Path(__file__).resolve().parents[1] / ".env"
+                    if env_path.exists():
+                        try:
+                            env_lines = env_path.read_text(encoding="utf-8").splitlines()
+                            env_key_found = False
+                            for env_index, env_line in enumerate(env_lines):
+                                if env_line.strip().startswith("WHATSAPP_NOTIFICATIONS="):
+                                    env_lines[env_index] = "WHATSAPP_NOTIFICATIONS=false"
+                                    env_key_found = True
+                                    break
+                            if not env_key_found:
+                                env_lines.append("WHATSAPP_NOTIFICATIONS=false")
+                            env_path.write_text("\n".join(env_lines).rstrip() + "\n", encoding="utf-8")
+                        except OSError as env_exc:
+                            logging.warning("Não foi possível persistir WHATSAPP_NOTIFICATIONS=false: %s", env_exc)
                     with _connect() as conn:
                         conn.execute(
                             "UPDATE notification_schedule_settings SET enabled=0, updated_at=CURRENT_TIMESTAMP WHERE id=1"
