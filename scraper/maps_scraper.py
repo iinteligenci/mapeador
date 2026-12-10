@@ -23,7 +23,7 @@ def _clean(value: str | None) -> str:
 async def _goto_with_retries(page, url: str, timeout: int = 18000) -> bool:
     """Tenta recuperar falhas transitórias de rede sem derrubar a automação."""
     import asyncio
-    for attempt, delay in enumerate((0, 2), start=1):
+    for attempt, delay in enumerate((0, 1), start=1):
         if delay:
             await asyncio.sleep(delay)
         try:
@@ -140,7 +140,7 @@ async def search_google_maps(term: str, limit: int = 10, exclude_links: set[str]
                                 ).strip()
                                 if value and value.casefold() not in {"telefone", "phone", "endereço", "address"}:
                                     return value
-                        value = _clean(await locator.inner_text(timeout=1800))
+                        value = _clean(await locator.inner_text(timeout=1000))
                         if value:
                             value = re.sub(
                                 r"^(?:" + "|".join(re.escape(p) for p in prefixes) + r")\s*:?[\s]*",
