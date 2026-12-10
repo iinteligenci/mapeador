@@ -354,10 +354,14 @@ def _send_to_group_impl(message: str, group_name: str | None = None) -> tuple[bo
                 page.wait_for_timeout(1200)
                 after_count = outgoing_count()
                 if after_count <= before_count:
-                    try:
-                        last_outgoing = page.locator("#main .message-out").last.inner_text(timeout=1200)
-                    except Exception:
-                        last_outgoing = ""
+                    last_outgoing = ""
+                    for selector in ("#main .message-out", '#main [data-testid="msg-container"]'):
+                        try:
+                            last_outgoing = page.locator(selector).last.inner_text(timeout=1200)
+                            if last_outgoing:
+                                break
+                        except Exception:
+                            continue
                     message_lines = [line.strip() for line in message.splitlines() if line.strip()]
                     expected_line = message_lines[1] if len(message_lines) > 1 else (message_lines[0] if message_lines else "")
                     if not expected_line or expected_line not in last_outgoing:
