@@ -199,10 +199,7 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
  <div class="brand"><div class="mark">M</div><div><h1>Mapeador</h1><div class="category">Inteligência comercial para negócios alimentícios</div></div></div>
  <p class="sub">Encontre estabelecimentos, investigue sua presença digital e organize oportunidades para revisão humana.</p>
  <nav class="nav" aria-label="Navegação principal">
- <div class="nav-group"><span>PROSPECÇÃO</span><a href="/">＋ Nova prospecção</a><a href="/history">▤ Estabelecimentos</a><a href="/distributors">🚚 Distribuidoras</a><a href="/removed">🚫 Removidos</a></div>
- <div class="nav-group"><span>CAMPO</span><a href="/visits">📍 Visitas presenciais</a><a href="/routes">🗺️ Rotas</a></div>
- <div class="nav-group"><span>COMERCIAL</span><a href="/campaigns">✉ Campanhas</a><a href="/proposals/4k">Propostas 4K</a><a href="/proposals/digital">Propostas presença digital</a></div>
- <div class="nav-group"><span>AUTOMAÇÃO</span><a href="/automatic">⚙ Modo automático</a></div>
+ <div class="nav-group"><span>VIRA ON</span><a href="/">＋ Nova prospecção</a><a href="/history">▤ Estabelecimentos</a><a href="/proposals/digital">✉ Propostas Vira On</a><a href="/automatic">⚙ Automação</a></div>
 </nav>
 </header>
 <section class="panel">
@@ -745,10 +742,18 @@ def history():
     leads = [lead for lead in get_leads(path=db_path) if lead.get("status") not in {"in_person", "removed"}]
     # Registros de distribuidoras permanecem no banco, mas só aparecem na aba própria.
     leads = [lead for lead in leads if not _is_distributor(lead)]
+    contact_filter = (request.args.get("contact") or "all").strip()
+    if contact_filter not in {"all", "whatsapp", "pending"}:
+        contact_filter = "all"
     for lead in leads:
         if lead.get("status") not in STATUS_LABELS:
             lead["status"] = "to_visit"
         lead["status_label"] = STATUS_LABELS[lead["status"]]
+        lead["whatsapp_verified"] = bool(get_verified_whatsapp(lead))
+        lead["whatsapp_status"] = (
+            "WhatsApp com origem pública confirmada"
+            if lead["whatsapp_verified"] else "WhatsApp ainda não confirmado"
+        )
         searchable = f"{lead.get('name', '')} {lead.get('category', '')}".casefold()
         if any(term in searchable for term in ("açougue", "acougue", "casa de carnes", "casa das carnes", "boutique de carnes", "carnes e cortes")):
             lead["business_group"] = "butchers"
@@ -760,9 +765,21 @@ def history():
             lead["business_group"] = "others"
     if selected != "all":
         leads = [lead for lead in leads if lead["status"] == selected]
-    leads.sort(key=lambda lead: str(lead.get("name") or "").casefold())
+    if contact_filter == "whatsapp":
+        leads = [lead for lead in leads if lead["whatsapp_verified"]]
+    elif contact_filter == "pending":
+        leads = [lead for lead in leads if not lead["whatsapp_verified"]]
+    leads.sort(key=lambda lead: (
+        not lead["whatsapp_verified"],
+        -int(lead.get("score") or 0),
+        str(lead.get("name") or "").casefold(),
+    ))
     grouped_leads = {key: [lead for lead in leads if lead["business_group"] == key] for key in categories}
-    return render_template_string(HISTORY_PAGE, leads=grouped_leads[selected_group], grouped_leads=grouped_leads, categories=categories, selected=selected, selected_group=selected_group, labels=STATUS_LABELS)
+    return render_template_string(
+        HISTORY_PAGE, leads=grouped_leads[selected_group], grouped_leads=grouped_leads,
+        categories=categories, selected=selected, selected_group=selected_group,
+        contact_filter=contact_filter, labels=STATUS_LABELS
+    )
 
 
 @app.get("/distributors")
@@ -1038,22 +1055,24 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
 @media(max-width:390px){.nav-group{grid-template-columns:1fr!important}.nav-group>span{grid-column:1!important}.stats{grid-template-columns:1fr!important}}
 
 </style></head><body><main>
-<header><div class="brand"><div class="mark">M</div><div><h1>Estabelecimentos encontrados</h1><div class="muted">Seu histórico comercial fica salvo no banco local.</div></div></div>
+<header><div class="brand"><div class="mark">M</div><div><h1>Estabelecimentos encontrados</h1><div class="muted">Histórico organizado por categoria, etapa comercial e confirmação de WhatsApp.</div></div></div>
 <nav class="nav" aria-label="Navegação principal">
- <div class="nav-group"><span>PROSPECÇÃO</span><a href="/">＋ Nova prospecção</a><a href="/history">▤ Estabelecimentos</a><a href="/distributors">🚚 Distribuidoras</a><a href="/removed">🚫 Removidos</a></div>
- <div class="nav-group"><span>CAMPO</span><a href="/visits">📍 Visitas presenciais</a><a href="/routes">🗺️ Rotas</a></div>
- <div class="nav-group"><span>COMERCIAL</span><a href="/campaigns">✉ Campanhas</a><a href="/proposals/4k">Propostas 4K</a><a href="/proposals/digital">Propostas presença digital</a></div>
- <div class="nav-group"><span>AUTOMAÇÃO</span><a href="/automatic">⚙ Modo automático</a></div>
+ <div class="nav-group"><span>VIRA ON</span><a href="/">＋ Nova prospecção</a><a href="/history">▤ Estabelecimentos</a><a href="/proposals/digital">✉ Propostas Vira On</a><a href="/automatic">⚙ Automação</a></div>
 </nav></header>
 <section class="panel"><h2>{{ leads|length }} estabelecimento(s) nesta lista</h2>
 <div class="filters category-filters" aria-label="Categorias de estabelecimentos">
-{% for key, label in categories.items() %}<a href="/history?group={{ key }}" class="{{ 'active' if selected_group == key else '' }}">{{ label }} ({{ grouped_leads[key]|length }})</a>{% endfor %}
+{% for key, label in categories.items() %}<a href="/history?group={{ key }}&status={{ selected }}&contact={{ contact_filter }}" class="{{ 'active' if selected_group == key else '' }}">{{ label }} ({{ grouped_leads[key]|length }})</a>{% endfor %}
 </div>
 <div class="filters">
-<a href="/history?group={{ selected_group }}" class="{{ 'active' if selected == 'all' else '' }}">Todos</a>
-<a href="/history?group={{ selected_group }}&status=to_visit" class="{{ 'active' if selected == 'to_visit' else '' }}">Para visitar</a>
-<a href="/history?group={{ selected_group }}&status=visited" class="{{ 'active' if selected == 'visited' else '' }}">Visitados</a>
-<a href="/history?group={{ selected_group }}&status=client" class="{{ 'active' if selected == 'client' else '' }}">Clientes</a>
+<a href="/history?group={{ selected_group }}&status={{ selected }}" class="{{ 'active' if contact_filter == 'all' else '' }}">Todos os contatos</a>
+<a href="/history?group={{ selected_group }}&status={{ selected }}&contact=whatsapp" class="{{ 'active' if contact_filter == 'whatsapp' else '' }}">WhatsApp confirmado</a>
+<a href="/history?group={{ selected_group }}&status={{ selected }}&contact=pending" class="{{ 'active' if contact_filter == 'pending' else '' }}">Aguardando WhatsApp</a>
+</div>
+<div class="filters">
+<a href="/history?group={{ selected_group }}&contact={{ contact_filter }}" class="{{ 'active' if selected == 'all' else '' }}">Todas as etapas</a>
+<a href="/history?group={{ selected_group }}&status=to_visit&contact={{ contact_filter }}" class="{{ 'active' if selected == 'to_visit' else '' }}">Para visitar</a>
+<a href="/history?group={{ selected_group }}&status=visited&contact={{ contact_filter }}" class="{{ 'active' if selected == 'visited' else '' }}">Visitados</a>
+<a href="/history?group={{ selected_group }}&status=client&contact={{ contact_filter }}" class="{{ 'active' if selected == 'client' else '' }}">Clientes</a>
 </div>
 {% if not leads %}<div class="empty">Nenhum estabelecimento nesta categoria ainda. Faça uma busca para adicionar negócios ao histórico.</div>{% endif %}
 {% if leads %}<section class="panel business-category" style="margin-top:18px;border-color:#315a83!important">
@@ -1065,7 +1084,7 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
 <div><b>Telefone comercial</b>{{ lead.phone or "Não identificado publicamente" }}</div>
 <div><b>Responsável público</b>{{ lead.contact_name or "Não identificado publicamente" }}{% if lead.contact_role %} · {{ lead.contact_role }}{% endif %}</div>
 <div><b>Telefone do contato publicado</b>{{ lead.contact_phone or "Não identificado publicamente" }}</div>
-<div><b>WhatsApp comercial</b>{{ lead.contact_whatsapp or "Não identificado publicamente" }}</div>
+<div><b>WhatsApp comercial</b>{{ lead.contact_whatsapp if lead.whatsapp_verified else "Não confirmado como WhatsApp" }}<br><small>{{ lead.whatsapp_status }}</small></div>
 <div><b>Fonte do contato</b>{% if lead.contact_source %}<a href="{{lead.contact_source}}" target="_blank" rel="noopener">Ver página de origem</a>{% else %}Não identificado publicamente{% endif %}</div>
 <div><b>Confiança da identificação</b>{{ lead.contact_confidence or "Não identificado" }}</div>
 <div><b>Site</b>{% if lead.website %}<a href="{{lead.website}}" target="_blank" rel="noopener">{{lead.website}}</a>{% else %}Não identificado publicamente{% endif %}</div>
@@ -1081,7 +1100,7 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
 <form class="statusform" method="post" action="/proposal">
 <input type="hidden" name="lead_id" value="{{lead.id}}"><input type="hidden" name="term" value="Estabelecimento do histórico"><input type="hidden" name="limit" value="3">
 <label for="history-proposal-{{lead.id}}" class="muted">Gerar proposta para:</label>
-<select id="history-proposal-{{lead.id}}" name="proposal_profile"><option value="4k">4K Food Service</option><option value="digital">Presença digital</option><option value="both">Ambas as empresas</option></select>
+<select id="history-proposal-{{lead.id}}" name="proposal_profile"><option value="digital" selected>Vira On — presença digital</option></select>
 <input name="proposal_offer" placeholder="Oferta personalizada (opcional)" style="max-width:260px">
 <button type="submit">Gerar proposta</button></form>
 <form class="statusform" method="post" action="/status"><input type="hidden" name="lead_id" value="{{lead.id}}"><input type="hidden" name="return_to" value="history"><input type="hidden" name="selected" value="{{selected}}"><input type="hidden" name="group" value="{{selected_group}}"><input type="hidden" name="group" value="{{selected_group}}">
@@ -1116,7 +1135,7 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
 <form class="statusform" method="post" action="/proposal">
 <input type="hidden" name="lead_id" value="{{lead.id}}"><input type="hidden" name="term" value="Estabelecimento do histórico"><input type="hidden" name="limit" value="3">
 <label for="history-proposal-{{lead.id}}" class="muted">Gerar proposta para:</label>
-<select id="history-proposal-{{lead.id}}" name="proposal_profile"><option value="4k">4K Food Service</option><option value="digital">Presença digital</option><option value="both">Ambas as empresas</option></select>
+<select id="history-proposal-{{lead.id}}" name="proposal_profile"><option value="digital" selected>Vira On — presença digital</option><option value="both">Ambas as empresas</option></select>
 <input name="proposal_offer" placeholder="Oferta personalizada (opcional)" style="max-width:260px">
 <button type="submit">Gerar proposta</button></form>
 <form class="statusform" method="post" action="/status"><input type="hidden" name="lead_id" value="{{lead.id}}"><input type="hidden" name="return_to" value="history"><input type="hidden" name="selected" value="{{selected}}">
@@ -1270,10 +1289,7 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
 </style></head><body><main>
 <h1>🗺️ Rotas de visitas presenciais</h1><p class="muted">Estabelecimentos marcados como “Visita presencial”, organizados por bairro. Clique em um bairro para abrir a lista de locais.</p>
 <nav class="nav" aria-label="Navegação principal">
- <div class="nav-group"><span>PROSPECÇÃO</span><a href="/">＋ Nova prospecção</a><a href="/history">▤ Estabelecimentos</a><a href="/distributors">🚚 Distribuidoras</a><a href="/removed">🚫 Removidos</a></div>
- <div class="nav-group"><span>CAMPO</span><a href="/visits">📍 Visitas presenciais</a><a href="/routes">🗺️ Rotas</a></div>
- <div class="nav-group"><span>COMERCIAL</span><a href="/campaigns">✉ Campanhas</a><a href="/proposals/4k">Propostas 4K</a><a href="/proposals/digital">Propostas presença digital</a></div>
- <div class="nav-group"><span>AUTOMAÇÃO</span><a href="/automatic">⚙ Modo automático</a></div>
+ <div class="nav-group"><span>VIRA ON</span><a href="/">＋ Nova prospecção</a><a href="/history">▤ Estabelecimentos</a><a href="/proposals/digital">✉ Propostas Vira On</a><a href="/automatic">⚙ Automação</a></div>
 </nav>
 <section class="panel"><h2>{{ total }} estabelecimento(s) para visitar · {{ groups|length }} bairro(s)</h2>
 <p class="muted">Prepare um resumo para enviar pelo WhatsApp. Você escolhe a conversa e confirma o envio; nenhuma mensagem é disparada sozinha.</p>
@@ -1442,10 +1458,7 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
 @media(max-width:390px){.nav-group{grid-template-columns:1fr!important}.nav-group>span{grid-column:1!important}.stats{grid-template-columns:1fr!important}}
 
 </style></head><body><main><h1>Central de campanhas</h1><p class="muted">Você cria e revisa a mensagem. A abertura do WhatsApp é manual; nada é enviado automaticamente.</p><nav class="nav" aria-label="Navegação principal">
- <div class="nav-group"><span>PROSPECÇÃO</span><a href="/">＋ Nova prospecção</a><a href="/history">▤ Estabelecimentos</a><a href="/distributors">🚚 Distribuidoras</a><a href="/removed">🚫 Removidos</a></div>
- <div class="nav-group"><span>CAMPO</span><a href="/visits">📍 Visitas presenciais</a><a href="/routes">🗺️ Rotas</a></div>
- <div class="nav-group"><span>COMERCIAL</span><a href="/campaigns">✉ Campanhas</a><a href="/proposals/4k">Propostas 4K</a><a href="/proposals/digital">Propostas presença digital</a></div>
- <div class="nav-group"><span>AUTOMAÇÃO</span><a href="/automatic">⚙ Modo automático</a></div>
+ <div class="nav-group"><span>VIRA ON</span><a href="/">＋ Nova prospecção</a><a href="/history">▤ Estabelecimentos</a><a href="/proposals/digital">✉ Propostas Vira On</a><a href="/automatic">⚙ Automação</a></div>
 </nav>
 <section class="panel"><h2>Nova campanha</h2><form method="post" action="/campaigns/create">
 <label>Nome da campanha</label><input name="name" placeholder="Ex.: Oferta de outubro">
@@ -1699,9 +1712,7 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
 </style></head><body><main>
 <h1>Automação Vira On</h1><p class="muted">O Mapeador pesquisa estabelecimentos de alimentação, procura WhatsApps públicos confirmados e prepara propostas da Vira On para o grupo interno Leads. O computador e o programa precisam permanecer ligados.</p>
 <nav class="nav" aria-label="Navegação principal">
- <div class="nav-group"><span>PROSPECÇÃO</span><a href="/">＋ Nova prospecção</a><a href="/history">▤ Estabelecimentos</a><a href="/distributors">🚚 Distribuidoras</a><a href="/removed">🚫 Removidos</a></div>
- <div class="nav-group"><span>COMERCIAL</span><a href="/campaigns">✉ Campanhas</a><a href="/proposals/digital">Propostas Vira On</a></div>
- <div class="nav-group"><span>AUTOMAÇÃO</span><a href="/automatic">⚙ Modo automático</a></div>
+ <div class="nav-group"><span>VIRA ON</span><a href="/">＋ Nova prospecção</a><a href="/history">▤ Estabelecimentos</a><a href="/proposals/digital">✉ Propostas Vira On</a><a href="/automatic">⚙ Automação</a></div>
 </nav>
 {% if message %}<div class="panel alert {{ 'success' if message.startswith('OK:') or 'iniciado' in message else '' }}">{{ message }}</div>{% endif %}
 <section class="panel"><h2>Prospecção automática em lote</h2>
@@ -1839,12 +1850,9 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
 
 </style></head><body><main>
 <h1>Propostas priorizadas por IA</h1><nav class="nav" aria-label="Navegação principal">
- <div class="nav-group"><span>PROSPECÇÃO</span><a href="/">＋ Nova prospecção</a><a href="/history">▤ Estabelecimentos</a><a href="/distributors">🚚 Distribuidoras</a><a href="/removed">🚫 Removidos</a></div>
- <div class="nav-group"><span>CAMPO</span><a href="/visits">📍 Visitas presenciais</a><a href="/routes">🗺️ Rotas</a></div>
- <div class="nav-group"><span>COMERCIAL</span><a href="/campaigns">✉ Campanhas</a><a href="/proposals/4k">Propostas 4K</a><a href="/proposals/digital">Propostas presença digital</a></div>
- <div class="nav-group"><span>AUTOMAÇÃO</span><a href="/automatic">⚙ Modo automático</a></div>
+ <div class="nav-group"><span>VIRA ON</span><a href="/">＋ Nova prospecção</a><a href="/history">▤ Estabelecimentos</a><a href="/proposals/digital">✉ Propostas Vira On</a><a href="/automatic">⚙ Automação</a></div>
 </nav>
-<div class="tabs"><a class="{{'active' if profile == '4k' else ''}}" href="/proposals/4k">4K Food Service ({{count4k}})</a><a class="{{'active' if profile == 'digital' else ''}}" href="/proposals/digital">Presença digital ({{countdigital}})</a></div>
+<div class="tabs"><span class="active">Propostas Vira On ({{countdigital}})</span></div>
 <p class="muted">A IA ordena primeiro os estabelecimentos com melhores sinais públicos de aderência e possibilidade de resposta. O modo automático continua pesquisando, enriquecendo contatos e preparando rascunhos. Os links abrem WhatsApp com a mensagem ou o e-mail com assunto e texto preenchidos; revise antes de enviar. Nenhuma mensagem é disparada automaticamente.</p><p><a class="btn" href="{{ share_proposals_url }}" target="_blank" rel="noopener">Compartilhar resumo das 10 melhores propostas no WhatsApp</a></p>
 {% set ns = namespace(previous_lead=None, previous_name=None, group_index=0) %}
 {% for p in proposals %}
