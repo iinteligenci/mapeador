@@ -211,7 +211,7 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
 
   </div>
   <button id="submitButton" type="submit">⌕ Iniciar prospecção</button>
-  <div class="note">Esta etapa só encontra e salva estabelecimentos. Para cada empresa, escolha 4K Food Service, presença digital ou ambas e gere uma proposta quando quiser.</div>
+  <div class="note">Esta etapa encontra e salva novos negócios de alimentação. Gere uma proposta Vira On quando quiser; a automação faz a triagem de contatos públicos separadamente.</div>
  </form>
 </section>
 {% if error %}<div class="alert">{{ error }}</div>{% endif %}
