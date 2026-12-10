@@ -21,7 +21,7 @@ from scraper.maps_scraper import search_google_maps, fetch_place_address
 from scraper.public_contacts import find_public_business_contacts
 from scraper.site_research import research_public_site
 from notifications.whatsapp_self import send_to_self
-from notifications.daily_digest import daily_notifications_loop, run_proposals_now, send_proposal_for_new_lead, build_digital_analysis, get_verified_whatsapp, _neighborhood, get_notification_schedule, set_notification_schedule, get_prospecting_batch, start_prospecting_batch, stop_prospecting_batch
+from notifications.daily_digest import daily_notifications_loop, run_proposals_now, send_proposal_for_new_lead, build_digital_analysis, get_verified_whatsapp, _neighborhood, get_notification_schedule, set_notification_schedule, get_prospecting_batch, get_prospecting_batch_progress, start_prospecting_batch, stop_prospecting_batch
 
 load_dotenv()
 
@@ -1718,6 +1718,7 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
 <form method="post" action="/notifications/test"><p class="muted">Teste manual de conexão com o grupo WhatsApp configurado.</p><button type="submit">Testar conexão com WhatsApp</button></form>
 </section>
 <section class="panel"><h2>Pesquisa e enriquecimento automáticos</h2><p class="muted">Este botão controla toda a operação Vira On: pesquisa, descoberta de WhatsApps, geração e envio das propostas ao grupo Leads. Ligar novamente inicia um novo lote de 50 empresas inéditas.</p><p><strong>Status:</strong> <span style="color:{{ '#35d49a' if settings.enabled else '#ffcc80' }};font-weight:800">{{ 'LIGADO' if settings.enabled else 'DESLIGADO' }}</span></p>
+<p><strong>Progresso do lote:</strong> {{ batch_progress.sent }}/{{ batch_progress.target_count }} envios confirmados ao grupo Leads.</p>
 <form method="post" action="/automatic/toggle" style="display:flex;gap:10px;flex-wrap:wrap">
 <button type="submit" name="enabled" value="yes" style="background:#35d49a">▶ Ligar automação</button>
 <button type="submit" name="enabled" value="no" style="background:#ffcc80">Ⅱ Desligar automação</button>
@@ -1725,10 +1726,10 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
 <h2 style="margin-top:24px">Configuração da pesquisa</h2>
 <form method="post" action="/automatic/save">
 <label>O que pesquisar (tipo de negócio + localidade)</label><input name="search_term" required value="{{settings.search_term}}" placeholder="Ex.: restaurantes e bares em Vila Velha ES">
-<label>Novos negócios por ciclo de pesquisa (recomendado: 10)</label><select name="batch_size">{% for n in [1,2,3,5,10] %}<option value="{{n}}" {% if settings.batch_size == n %}selected{% endif %}>{{n}}</option>{% endfor %}</select>
+<label>Quantidade de estabelecimentos coletados por consulta (recomendado: 10)</label><select name="batch_size">{% for n in [1,2,3,5,10] %}<option value="{{n}}" {% if settings.batch_size == n %}selected{% endif %}>{{n}}</option>{% endfor %}</select>
 <button type="submit">Salvar configuração</button></form>
-<p class="muted">Quando ligada, a automação trabalha continuamente: termina uma tarefa e segue para a próxima, sem esperar 5 minutos entre ciclos. Se não houver trabalho disponível, faz uma pausa curta antes de verificar novamente. O computador e o programa precisam permanecer ligados. Limites de acesso, falhas de sites e limites da API podem atrasar a pesquisa; o sistema não contorna bloqueios.</p>
-<p class="muted"><strong>Importante:</strong> o Mapeador envia ao grupo Leads somente propostas da Vira On com WhatsApp público confirmado. A mensagem comercial sugerida é um rascunho para revisão e não é enviada diretamente ao estabelecimento. Telefones comuns não são tratados como WhatsApp; só entram números publicados como WhatsApp em fontes públicas verificáveis.</p></section></main>
+<p class="muted">Quando ligada, a automação pesquisa uma categoria por vez, processa um estabelecimento por vez e envia a proposta assim que encontra WhatsApp com origem pública explícita. Se não houver novos resultados, alterna para outra categoria após uma pausa curta. O computador e o programa precisam permanecer ligados. Limites de acesso e falhas temporárias do Google Maps ou dos sites podem atrasar a pesquisa; o sistema não contorna bloqueios.</p>
+<p class="muted"><strong>Importante:</strong> o Mapeador envia ao grupo Leads somente propostas da Vira On com WhatsApp público confirmado. A mensagem comercial sugerida é um rascunho enviado somente ao grupo interno para revisão; nunca é disparada diretamente ao estabelecimento. Telefones comuns não são tratados como WhatsApp; só entram números publicados como WhatsApp em fontes públicas verificáveis.</p></section></main>
 <script>
 /* Navegação contextual: sempre destaca a área atual do fluxo */
 (function(){
@@ -1901,8 +1902,14 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
 
 @app.get("/automatic")
 def automatic_mode():
-    settings = get_automation_settings(os.getenv("DATABASE_PATH", "data/mapeador.sqlite3"))
-    return render_template_string(AUTO_PAGE, settings=settings, notification_schedule=get_notification_schedule(), message=request.args.get("message", ""))
+    db_path = os.getenv("DATABASE_PATH", "data/mapeador.sqlite3")
+    settings = get_automation_settings(db_path)
+    batch_progress = get_prospecting_batch_progress()
+    return render_template_string(
+        AUTO_PAGE, settings=settings, batch_progress=batch_progress,
+        notification_schedule=get_notification_schedule(),
+        message=request.args.get("message", "")
+    )
 
 
 @app.post("/automatic/toggle")
@@ -2229,7 +2236,7 @@ def _background_research_loop() -> None:
                 started = time.monotonic()
                 print(f"Mapeador automático — pesquisando uma categoria: {query}.", flush=True)
                 raw_found = asyncio.run(
-                    search_google_maps(query, 10, exclude_links=known_links)
+                    search_google_maps(query, max(1, min(10, int(settings.get("batch_size") or 10))), exclude_links=known_links)
                 )
                 found = [item for item in raw_found if not _is_distributor(item)]
                 inserted_count = 0
