@@ -1917,8 +1917,12 @@ def automatic_toggle():
     enabled = request.form.get("enabled") == "yes"
     db_path = os.getenv("DATABASE_PATH", "data/mapeador.sqlite3")
     settings = get_automation_settings(db_path)
-    set_automation_settings(enabled, settings.get("search_term") or "restaurantes em Vila Velha ES",
-                            10, db_path)
+    set_automation_settings(
+        enabled,
+        settings.get("search_term") or "restaurantes em Vila Velha ES",
+        int(settings.get("batch_size") or 10),
+        db_path,
+    )
     if enabled:
         # Não reinicia nem troca o marco de um lote que já está ativo.
         if not get_prospecting_batch().get("active"):
