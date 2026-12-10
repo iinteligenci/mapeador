@@ -348,12 +348,33 @@ def _send_to_group_impl(message: str, group_name: str | None = None) -> tuple[bo
                                 _last_failure_message, before_count, after_count, bool(remaining))
                 return False, _last_failure_message
 
-            # O WhatsApp Web pode atualizar a lista de mensagens com atraso ou mudar seus
-            # seletores. Campo de composição vazio após Enter é o sinal mais útil para
-            # não repetir a mesma proposta indefinidamente.
+            # Quando os seletores de mensagens estão disponíveis, exige evidência de
+            # que a nova mensagem apareceu no painel; o campo vazio sozinho não basta.
+            if before_count > 0 and after_count <= before_count:
+                page.wait_for_timeout(1200)
+                after_count = outgoing_count()
+                if after_count <= before_count:
+                    try:
+                        last_outgoing = page.locator("#main .message-out").last.inner_text(timeout=1200)
+                    except Exception:
+                        last_outgoing = ""
+                    message_lines = [line.strip() for line in message.splitlines() if line.strip()]
+                    expected_line = message_lines[1] if len(message_lines) > 1 else (message_lines[0] if message_lines else "")
+                    if not expected_line or expected_line not in last_outgoing:
+                        _last_failure_at = time.monotonic()
+                        _last_failure_message = (
+                            f"O campo do grupo '{group}' foi limpo, mas não consegui confirmar "
+                            "uma nova mensagem visível. Confira o WhatsApp antes de tentar novamente."
+                        )
+                        logging.warning(
+                            "Mapeador WhatsApp: envio sem confirmação visual (antes=%s, depois=%s).",
+                            before_count, after_count
+                        )
+                        return False, _last_failure_message
+
             _last_failure_at = 0.0
             _last_failure_message = ""
-            return True, f"Mensagem processada no grupo '{group}' (campo de composição limpo). Confira a conversa para validar a entrega."
+            return True, f"Mensagem confirmada no painel do grupo '{group}'."
         except Exception as exc:
             logging.exception("Falha ao enviar notificação para grupo WhatsApp")
             _last_failure_at = time.monotonic()
