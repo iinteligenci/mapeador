@@ -2088,7 +2088,7 @@ def proposals_page(profile: str):
     share_proposals_url = "https://wa.me/?text=" + quote("\\n".join(report_lines))
     return render_template_string(PROPOSALS_PAGE, profile=profile, proposals=proposals, share_proposals_url=share_proposals_url,
         count4k=sum(1 for p in all_proposals if p.get("profile") == "4k"),
-        countdigital=sum(1 for p in all_proposals if p.get("profile") == "digital"))
+        countdigital=sum(1 for p in all_proposals if p.get("profile") == "digital" and get_verified_whatsapp(p)))
 
 
 def _background_research_loop() -> None:
