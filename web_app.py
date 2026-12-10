@@ -1875,7 +1875,7 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
 {% if p.phone_url %}<a class="btn" href="{{p.phone_url}}">Ligar</a>{% endif %}
 {% if p.maps_url %}<a class="btn" href="{{p.maps_url}}" target="_blank" rel="noopener">Ver no Google Maps</a>{% endif %}
 {% if p.source_url %}<a class="btn" href="{{p.source_url}}" target="_blank" rel="noopener">Fonte do contato</a>{% endif %}
-<p class="muted">Rascunho preparado em {{p.created_at}}. Revise antes de abordar. Nada é enviado automaticamente.</p>
+<p class="muted">Rascunho preparado em {{p.created_at}}. O envio automático é somente interno ao grupo Leads; revise antes de abordar a empresa.</p>
 </article>
 {% if loop.last %}</div></details>{% endif %}
 {% else %}<p class="muted">Ainda não há propostas para esta empresa. Ative o modo automático e aguarde a pesquisa e a coleta de contatos públicos.</p>{% endfor %}
