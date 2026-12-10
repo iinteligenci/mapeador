@@ -21,7 +21,7 @@ from scraper.maps_scraper import search_google_maps, fetch_place_address
 from scraper.public_contacts import find_public_business_contacts
 from scraper.site_research import research_public_site
 from notifications.whatsapp_self import send_to_self
-from notifications.daily_digest import daily_notifications_loop, run_proposals_now, send_proposal_for_new_lead, _neighborhood, get_notification_schedule, set_notification_schedule, get_prospecting_batch, start_prospecting_batch, stop_prospecting_batch
+from notifications.daily_digest import daily_notifications_loop, run_proposals_now, send_proposal_for_new_lead, build_digital_analysis, get_verified_whatsapp, _neighborhood, get_notification_schedule, set_notification_schedule, get_prospecting_batch, start_prospecting_batch, stop_prospecting_batch
 
 load_dotenv()
 
@@ -2066,204 +2066,198 @@ def proposals_page(profile: str):
 
 
 def _background_research_loop() -> None:
-    """Worker contínuo: alterna categorias e prioriza a extração direta de contatos públicos."""
+    """Pipeline Vira On: uma categoria por ciclo e um contato por vez, sem varrer histórico."""
+    search_types = [
+        "restaurantes", "bares e petiscarias", "lanchonetes e hamburguerias",
+        "pizzarias e churrascarias", "cafeterias e empórios alimentícios",
+        "padarias e confeitarias", "docerias e confeitarias",
+        "marmitarias e delivery de comida", "açougues e casas de carnes",
+        "peixarias", "aviários e casas de frango", "sorveterias e açaiterias",
+        "hortifrutis e mercearias", "buffets e serviços de eventos",
+    ]
     search_type_offset = 0
+
     while True:
-        activity = False
+        did_work = False
+        had_error = False
         try:
             db_path = os.getenv("DATABASE_PATH", "data/mapeador.sqlite3")
             settings = get_automation_settings(db_path)
-            if settings.get("enabled") and get_prospecting_batch().get("active"):
-                records = get_leads(path=db_path)
-                known_links = {str(item.get("link") or "").split("?")[0].rstrip("/") for item in records}
-                try:
-                    base_term = settings.get("search_term") or "restaurantes em Vila Velha ES"
-                    batch_size = max(1, min(10, int(settings.get("batch_size") or 10)))
-                    selected_city = _city_from_search_term(base_term)
-                    if not selected_city:
-                        raise ValueError("A configuração automática precisa conter um município do Espírito Santo.")
-                    city_label = next((name for name, aliases in {
-                        "Vila Velha": ("vila velha",), "Vitória": ("vitoria",), "Cariacica": ("cariacica",),
-                        "Serra": ("serra",), "Viana": ("viana",), "Guarapari": ("guarapari",),
-                        "Fundão": ("fundao",), "Domingos Martins": ("domingos martins",),
-                        "Marechal Floriano": ("marechal floriano",), "Aracruz": ("aracruz",),
-                        "Anchieta": ("anchieta",), "Piúma": ("piuma",)
-                    }.items() if _fold_text(name) == selected_city), selected_city.title())
-                    # Only consumer-facing food businesses; distributor searches live in their own tab.
-                    search_types = [
-                        "restaurantes", "bares e petiscarias", "açougues e casas de carnes",
-                        "aviários e casas de frango", "lanchonetes e hamburguerias",
-                        "peixarias", "padarias e confeitarias", "hortifrutis e mercearias",
-                        "pizzarias e churrascarias", "cafeterias e empórios alimentícios",
-                        "docerias e confeitarias", "sorveterias e açaiterias",
-                        "marmitarias e delivery de comida", "buffets e serviços de eventos"
-                    ]
-                    found_count = 0
-                    # Alterna a categoria inicial entre ciclos para não recomeçar sempre por restaurantes.
-                    ordered_types = search_types[search_type_offset:] + search_types[:search_type_offset]
-                    search_type_offset = (search_type_offset + 1) % len(search_types)
-                    print(f"Mapeador automático — cidade fixa: {city_label} | público: alimentação para consumidor final | lote de até {batch_size}.")
-                    for business_type in ordered_types:
-                        if found_count >= batch_size or not get_automation_settings(db_path).get("enabled"):
-                            break
-                        query = f"{business_type} em {city_label} ES"
-                        print(f"Mapeador automático — pesquisando no Google Maps: {query}")
-                        try:
-                            raw_found = asyncio.run(search_google_maps(
-                                query, min(60, max(10, (batch_size - found_count) * 5)), exclude_links=known_links))
-                            # A consulta já especifica a cidade e o tipo de negócio.
-                            # Não descartar resultados por falta de endereço ou por categoria:
-                            # salvar primeiro; a elegibilidade de proposta é decidida depois.
-                            found = [item for item in raw_found if not _is_distributor(item)]
-                            print(f"Mapeador automático — {len(found)} resultado(s) novo(s) candidato(s) para registro; elegibilidade comercial será avaliada depois.")
-                            for new_lead in found:
-                                if not get_automation_settings(db_path).get("enabled"):
-                                    break
-                                normalized = str(new_lead.get("link") or "").split("?")[0].rstrip("/")
-                                if not normalized or normalized in known_links:
-                                    continue
-                                lead_id, inserted = save_lead(new_lead, db_path)
-                                known_links.add(normalized)
-                                # Link de WhatsApp extraído diretamente da ficha pública do Maps.
-                                if new_lead.get("whatsapp"):
-                                    direct_whatsapp = str(new_lead["whatsapp"]).strip()
-                                    update_public_contacts(lead_id, {
-                                        "contact_whatsapp": direct_whatsapp,
-                                        "contact_whatsapps": [direct_whatsapp],
-                                        "contact_source": str(new_lead.get("whatsapp_source") or new_lead.get("link") or ""),
-                                        "contact_confidence": "Link público de WhatsApp na ficha do Google Maps",
-                                        "contact_notes": [],
-                                    }, db_path)
-                                if inserted:
-                                    found_count += 1
-                                if found_count >= batch_size:
-                                    break
-                        except Exception as query_exc:
-                            print(f"Mapeador automático — consulta '{query}': {type(query_exc).__name__}: {query_exc}")
-                    activity = found_count > 0
-                except Exception as exc:
-                    print(f"Mapeador automático — pesquisa aprofundada: {type(exc).__name__}: {exc}")
+            batch = get_prospecting_batch()
 
-            # Enriquecimento independente: continua mesmo com novas pesquisas desligadas.
-            # Refresh records and continuously drain every due enrichment task.
-            records = get_leads(path=db_path)
-            # Prioriza apenas leads recém-criados no lote ativo; nunca varre o histórico antigo.
-            active_batch = get_prospecting_batch()
-            if active_batch.get("active"):
-                watermark = int(active_batch.get("started_after_lead_id") or 0)
-                records = [item for item in records if int(item.get("id") or 0) > watermark]
-            records.sort(key=lambda item: int(item.get("id") or 0), reverse=True)
-            existing_digital_proposals = {
-                int(item.get("lead_id") or 0) for item in get_proposals(profile="digital", path=db_path)
-            }
-            processed = 0
+            # Sem lote ativo, o worker não pesquisa nem enriquece cadastros antigos.
+            if not settings.get("enabled") or not batch.get("active"):
+                time.sleep(3)
+                continue
+
+            watermark = int(batch.get("started_after_lead_id") or 0)
+            records = [
+                item for item in get_leads(path=db_path)
+                if int(item.get("id") or 0) > watermark
+                and item.get("status") not in {"removed", "in_person"}
+                and not _is_distributor(item)
+            ]
+            # Ordem estável: trata primeiro os leads mais antigos do lote e não pula contatos.
+            records.sort(key=lambda item: int(item.get("id") or 0))
+            proposals = get_proposals(profile="digital", path=db_path)
+            existing_proposals = {int(item.get("lead_id") or 0) for item in proposals}
+
+            next_task = None
             for saved in records:
-                if saved.get("status") in {"removed", "in_person"} or _is_distributor(saved):
-                    continue
+                lead_id = int(saved.get("id") or 0)
+                verified_whatsapp = get_verified_whatsapp(saved)
                 checked_text = saved.get("contact_checked_at") or ""
                 try:
                     checked_at = datetime.fromisoformat(checked_text) if checked_text else None
                 except (ValueError, TypeError):
                     checked_at = None
-                # Retry public contact discovery daily while a WhatsApp or other useful channel is still missing.
-                # O objetivo desta automação é WhatsApp; e-mail não bloqueia nem força novas tentativas.
-                has_public_whatsapp = bool(saved.get("contact_whatsapp") or saved.get("contact_whatsapps"))
-                contacts_incomplete = not has_public_whatsapp
-                contacts_due = checked_at is None or (
-                    contacts_incomplete and checked_at < datetime.now() - timedelta(hours=24)
-                )
-                # Um WhatsApp capturado diretamente no Maps ainda precisa gerar sua proposta.
-                proposal_missing = (
-                    bool(active_batch.get("active"))
-                    and has_public_whatsapp
-                    and int(saved.get("id") or 0) > int(active_batch.get("started_after_lead_id") or 0)
-                    and int(saved.get("id") or 0) not in existing_digital_proposals
-                )
-                if not contacts_due and not proposal_missing:
-                    continue
-                # Count attempts, not only successes, so failures do not block later records.
-                processed += 1
-                activity = True
-                try:
-                    # Pesquisa direta no site oficial somente quando ainda falta confirmar WhatsApp.
-                    # Se o Maps já forneceu link público, reutiliza o contato salvo sem nova navegação.
-                    if contacts_due:
-                        contacts = find_public_business_contacts(saved, max_pages=3)
-                    else:
-                        contacts = {
-                            "contact_whatsapp": saved.get("contact_whatsapp", ""),
-                            "contact_whatsapps": [saved.get("contact_whatsapp") or saved.get("contact_whatsapps", "")],
-                            "contact_phone": saved.get("contact_phone", ""),
-                            "contact_phones": [],
-                            "contact_emails": [],
-                            "contact_source": saved.get("contact_source", ""),
-                            "contact_sources": [saved.get("contact_source", "")] if saved.get("contact_source") else [],
-                            "contact_notes": [],
-                            "cnpj": "",
-                            "cnpj_source": "",
-                        }
-                    if not contacts.get("contact_whatsapp") and contacts.get("contact_whatsapps"):
-                        contacts["contact_whatsapp"] = contacts["contact_whatsapps"][0]
-                    if not contacts.get("contact_phone") and contacts.get("contact_phones"):
-                        contacts["contact_phone"] = contacts["contact_phones"][0]
-                    update_public_contacts(int(saved["id"]), contacts, db_path)
-                    update_business_identity(int(saved["id"]), contacts.get("cnpj", ""),
-                                             contacts.get("cnpj_source", ""), db_path)
-                    # A pesquisa profunda de site/cardápio é dispensável para a meta deste lote.
-                    # Mantém apenas os dados obtidos na página pública e nos contatos extraídos.
-                    research = {
-                        "instagram": "",
-                        "menu_url": saved.get("menu_url", ""),
-                        "channels": [],
-                        "menu_items": [],
-                        "public_platforms": [],
-                        "research_notes": list(contacts.get("contact_notes") or []),
-                        "sources": list(contacts.get("contact_sources") or []),
-                    }
-                    whatsapp_values = list(contacts.get("contact_whatsapps") or [])
-                    if contacts.get("contact_whatsapp"):
-                        whatsapp_values.append(contacts["contact_whatsapp"])
-                    whatsapp_values = list(dict.fromkeys(
-                        str(value).strip() for value in whatsapp_values if str(value).strip()
-                    ))
-                    if whatsapp_values:
-                        lead_for_ai = {
-                            **saved,
-                            "address": saved.get("address", ""),
-                            "instagram": research.get("instagram", ""),
-                            "channels": research.get("channels", []),
-                            "menu_url": research.get("menu_url", ""),
-                            "menu_items": research.get("menu_items", []),
-                            "public_platforms": research.get("public_platforms", []),
-                            "research_notes": research.get("research_notes", []),
-                        }
-                        analyses = analyze_lead_profiles(lead_for_ai, ["digital"])
-                        analysis = analyses.get("digital")
-                        if analysis:
-                            for whatsapp_value in whatsapp_values:
-                                save_proposal(
-                                    int(saved["id"]), "digital", "WhatsApp", whatsapp_value,
-                                    next(iter(contacts.get("contact_sources", [])), contacts.get("contact_source", "")),
-                                    analysis, db_path
-                                )
-                            existing_digital_proposals.add(int(saved["id"]))
-                            update_analysis(int(saved["id"]), analysis, db_path)
-                            # Assim que o WhatsApp público é confirmado e a proposta salva,
-                            # envia imediatamente ao grupo interno antes de pesquisar o próximo lead.
-                            try:
-                                sent_now, send_ok, send_detail = send_proposal_for_new_lead(int(saved["id"]))
-                                if sent_now:
-                                    print(f"Mapeador automático — proposta enviada imediatamente: {saved.get('name') or saved['id']}.", flush=True)
-                            except Exception as send_exc:
-                                print(f"Mapeador automático — envio imediato de {saved.get('name') or saved['id']}: {type(send_exc).__name__}: {send_exc}", flush=True)
-                except Exception as exc:
-                    print(f"Mapeador automático — {saved.get('name','estabelecimento')}: {type(exc).__name__}: {exc}")
-                # No per-cycle cap: continue to the next due establishment immediately.
-        except Exception as exc:
-            print(f"Mapeador automático — erro do ciclo: {type(exc).__name__}: {exc}")
-        # Keep working continuously when there is work; back off only while idle or after errors.
-        time.sleep(1 if activity else 30)
 
+                contacts_due = not verified_whatsapp and (
+                    checked_at is None
+                    or checked_at < datetime.now() - timedelta(hours=24)
+                )
+                proposal_missing = bool(verified_whatsapp) and lead_id not in existing_proposals
+                if contacts_due or proposal_missing:
+                    next_task = (saved, contacts_due, verified_whatsapp)
+                    break
+
+            if next_task:
+                saved, contacts_due, verified_whatsapp = next_task
+                lead_id = int(saved["id"])
+                started = time.monotonic()
+
+                if contacts_due:
+                    # Uma homepage e, no máximo, uma página de contato; sem pesquisa profunda.
+                    contacts = find_public_business_contacts(saved, max_pages=2)
+                else:
+                    contacts = {
+                        "contact_whatsapp": saved.get("contact_whatsapp", ""),
+                        "contact_whatsapps": [saved.get("contact_whatsapp") or ""],
+                        "contact_phone": saved.get("contact_phone", ""),
+                        "contact_phones": [],
+                        "contact_emails": [],
+                        "contact_source": saved.get("contact_source", ""),
+                        "contact_sources": [saved.get("contact_source", "")] if saved.get("contact_source") else [],
+                        "contact_confidence": saved.get("contact_confidence", ""),
+                        "contact_notes": [],
+                        "cnpj": "",
+                        "cnpj_source": "",
+                    }
+
+                update_public_contacts(lead_id, contacts, db_path)
+                update_business_identity(
+                    lead_id, contacts.get("cnpj", ""), contacts.get("cnpj_source", ""), db_path
+                )
+
+                current_contact = {
+                    **saved,
+                    "contact_whatsapp": contacts.get("contact_whatsapp") or saved.get("contact_whatsapp", ""),
+                    "contact_whatsapps": contacts.get("contact_whatsapps") or saved.get("contact_whatsapps", ""),
+                    "contact_confidence": contacts.get("contact_confidence") or saved.get("contact_confidence", ""),
+                    "contact_source": contacts.get("contact_source") or saved.get("contact_source", ""),
+                }
+                verified_whatsapp = get_verified_whatsapp(current_contact)
+
+                if verified_whatsapp:
+                    if lead_id not in existing_proposals:
+                        analysis = build_digital_analysis(saved)
+                        save_proposal(
+                            lead_id, "digital", "WhatsApp", verified_whatsapp,
+                            str(current_contact.get("contact_source") or saved.get("link") or ""),
+                            analysis, db_path
+                        )
+                        update_analysis(lead_id, analysis, db_path)
+                    # O envio acontece antes de iniciar a próxima pesquisa.
+                    sent, send_ok, send_detail = send_proposal_for_new_lead(lead_id)
+                    if sent:
+                        print(
+                            f"Mapeador automático — proposta enviada: {saved.get('name') or lead_id} "
+                            f"| WhatsApp com origem confirmada | {time.monotonic() - started:.1f}s.",
+                            flush=True,
+                        )
+                    else:
+                        print(
+                            f"Mapeador automático — proposta de {saved.get('name') or lead_id} "
+                            f"permanece pendente: {send_detail}",
+                            flush=True,
+                        )
+                else:
+                    print(
+                        f"Mapeador automático — ignorado: {saved.get('name') or lead_id}; "
+                        f"nenhum WhatsApp explicitamente publicado "
+                        f"({time.monotonic() - started:.1f}s).",
+                        flush=True,
+                    )
+                did_work = True
+
+            else:
+                # Uma consulta por ciclo: evita abrir 14 navegadores em sequência.
+                base_term = settings.get("search_term") or "restaurantes em Vila Velha ES"
+                selected_city = _city_from_search_term(base_term)
+                if not selected_city:
+                    raise ValueError("A configuração automática precisa conter um município do Espírito Santo.")
+                city_label = next((name for name, aliases in {
+                    "Vila Velha": ("vila velha",), "Vitória": ("vitoria",), "Cariacica": ("cariacica",),
+                    "Serra": ("serra",), "Viana": ("viana",), "Guarapari": ("guarapari",),
+                    "Fundão": ("fundao",), "Domingos Martins": ("domingos martins",),
+                    "Marechal Floriano": ("marechal floriano",), "Aracruz": ("aracruz",),
+                    "Anchieta": ("anchieta",), "Piúma": ("piuma",)
+                }.items() if _fold_text(name) == selected_city), selected_city.title())
+
+                business_type = search_types[search_type_offset]
+                search_type_offset = (search_type_offset + 1) % len(search_types)
+                query = f"{business_type} em {city_label} ES"
+                known_links = {
+                    str(item.get("link") or "").split("?")[0].rstrip("/")
+                    for item in get_leads(path=db_path) if item.get("link")
+                }
+                started = time.monotonic()
+                print(f"Mapeador automático — pesquisando uma categoria: {query}.", flush=True)
+                raw_found = asyncio.run(
+                    search_google_maps(query, 10, exclude_links=known_links)
+                )
+                found = [item for item in raw_found if not _is_distributor(item)]
+                inserted_count = 0
+                for new_lead in found:
+                    if not get_automation_settings(db_path).get("enabled"):
+                        break
+                    normalized = str(new_lead.get("link") or "").split("?")[0].rstrip("/")
+                    if not normalized or normalized in known_links:
+                        continue
+                    lead_id, inserted = save_lead(new_lead, db_path)
+                    known_links.add(normalized)
+                    if not inserted:
+                        continue
+                    inserted_count += 1
+
+                    # Só grava como WhatsApp quando o próprio Maps expõe um link de WhatsApp.
+                    if new_lead.get("whatsapp"):
+                        direct_whatsapp = str(new_lead["whatsapp"]).strip()
+                        update_public_contacts(lead_id, {
+                            "contact_whatsapp": direct_whatsapp,
+                            "contact_whatsapps": [direct_whatsapp],
+                            "contact_source": str(new_lead.get("whatsapp_source") or new_lead.get("link") or ""),
+                            "contact_confidence": "Link público de WhatsApp na ficha do Google Maps",
+                            "contact_notes": [],
+                        }, db_path)
+
+                elapsed = time.monotonic() - started
+                print(
+                    f"Mapeador automático — {inserted_count} estabelecimento(s) novo(s) "
+                    f"em {elapsed:.1f}s; categoria seguinte no próximo ciclo.",
+                    flush=True,
+                )
+                did_work = inserted_count > 0
+
+        except Exception as exc:
+            had_error = True
+            print(
+                f"Mapeador automático — erro do ciclo: {type(exc).__name__}: {exc}",
+                flush=True,
+            )
+
+        # Ciclos curtos e previsíveis; falhas não deixam o worker parado por 30 segundos.
+        time.sleep(1 if did_work else (5 if had_error else 8))
 
 def _open_browser() -> None:
     webbrowser.open("http://127.0.0.1:5000")
