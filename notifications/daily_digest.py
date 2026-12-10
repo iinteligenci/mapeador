@@ -301,18 +301,36 @@ def _emails(value: object) -> list[str]:
 
 
 def _whatsapp(lead: dict) -> str:
-    """Retorna apenas WhatsApp com evidência explícita registrada na origem."""
+    """Retorna WhatsApp salvo no campo próprio, sem confundir telefone comercial."""
     confidence = re.sub(r"\s+", " ", str(lead.get("contact_confidence") or "")).strip().casefold()
+    source = str(lead.get("contact_source") or "").strip().casefold()
     verified_sources = {
         "link público de whatsapp na ficha do google maps",
         "whatsapp publicado explicitamente no site",
         "whatsapp explicitamente identificado em página pública",
     }
-    if confidence not in verified_sources:
+
+    # O coletor grava WhatsApp em campos separados de telefone comum. Aceita
+    # variações antigas da descrição quando há origem pública registrada.
+    confidence_is_explicit = (
+        confidence in verified_sources
+        or ("whatsapp" in confidence and any(
+            marker in confidence for marker in ("public", "explicit", "site", "pagina", "ficha")
+        ))
+    )
+    source_is_explicit = any(
+        marker in source for marker in ("wa.me/", "whatsapp.com/", "api.whatsapp.com", "whatsapp://")
+    )
+    has_dedicated_whatsapp = bool(
+        str(lead.get("contact_whatsapp") or "").strip()
+        or str(lead.get("contact_whatsapps") or "").strip()
+    )
+    if not (confidence_is_explicit or source_is_explicit or (has_dedicated_whatsapp and bool(source))):
         return ""
+
     raw = str(lead.get("contact_whatsapp") or lead.get("contact_whatsapps") or "").strip()
-    raw = re.split(r"[,;\n]+", raw)[0].strip()
-    digits = re.sub(r"\D", "", raw)
+    raw = re.split(r"[,;\\n]+", raw)[0].strip()
+    digits = re.sub(r"\\D", "", raw)
     if len(digits) in (10, 11):
         digits = "55" + digits
     return "+" + digits if 12 <= len(digits) <= 13 else ""
