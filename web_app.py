@@ -2154,7 +2154,7 @@ def _background_research_loop() -> None:
 
                 if contacts_due:
                     # Uma homepage e, no máximo, uma página de contato; sem pesquisa profunda.
-                    contacts = find_public_business_contacts(saved, max_pages=2)
+                    contacts = find_public_business_contacts(saved, max_pages=4)
                 else:
                     contacts = {
                         "contact_whatsapp": saved.get("contact_whatsapp", ""),
@@ -2243,16 +2243,20 @@ def _background_research_loop() -> None:
                     search_google_maps(query, max(1, min(10, int(settings.get("batch_size") or 10))), exclude_links=known_links)
                 )
                 found = [item for item in raw_found if not _is_distributor(item)]
+                distributor_count = len(raw_found) - len(found)
                 inserted_count = 0
+                duplicate_count = 0
                 for new_lead in found:
                     if not get_automation_settings(db_path).get("enabled"):
                         break
                     normalized = str(new_lead.get("link") or "").split("?")[0].rstrip("/")
                     if not normalized or normalized in known_links:
+                        duplicate_count += 1
                         continue
                     lead_id, inserted = save_lead(new_lead, db_path)
                     known_links.add(normalized)
                     if not inserted:
+                        duplicate_count += 1
                         continue
                     inserted_count += 1
 
@@ -2269,8 +2273,10 @@ def _background_research_loop() -> None:
 
                 elapsed = time.monotonic() - started
                 print(
-                    f"Mapeador automático — {inserted_count} estabelecimento(s) novo(s) "
-                    f"em {elapsed:.1f}s; categoria seguinte no próximo ciclo.",
+                    f"Mapeador automático — Maps retornou {len(raw_found)} candidato(s); "
+                    f"{distributor_count} distribuidores filtrados; {duplicate_count} repetidos; "
+                    f"{inserted_count} novos cadastrados em {elapsed:.1f}s. "
+                    f"Categoria seguinte no próximo ciclo.",
                     flush=True,
                 )
                 did_work = inserted_count > 0
