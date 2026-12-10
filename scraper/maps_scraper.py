@@ -152,7 +152,7 @@ async def search_google_maps(term: str, limit: int = 10, exclude_links: set[str]
                         continue
                 return ""
 
-            # Open up to 10 detail pages so phone, site and address data are captured.
+            # Open a small number of detail pages to keep each search cycle bounded.
             detail_limit = min(limit, 4)
             for lead in candidates[:detail_limit]:
                 try:
@@ -190,15 +190,17 @@ async def search_google_maps(term: str, limit: int = 10, exclude_links: set[str]
                     if await website_link.count():
                         lead["website"] = _clean(await website_link.get_attribute("href"))
                     # Se a ficha do Maps expuser um link direto de WhatsApp, captura o número publicado.
-                    whatsapp_link = page.locator(
-                        'a[href*="wa.me/"], a[href*="whatsapp.com/send"], a[href*="api.whatsapp.com"]'
-                    ).first
-                    if await whatsapp_link.count():
-                        whatsapp_href = _clean(await whatsapp_link.get_attribute("href"))
+                    whatsapp_links = page.locator(
+                        'a[href*="wa.me/"], a[href*="whatsapp.com/send"], '
+                        'a[href*="api.whatsapp.com"], a[href^="whatsapp://"]'
+                    )
+                    for whatsapp_index in range(min(await whatsapp_links.count(), 6)):
+                        whatsapp_href = _clean(await whatsapp_links.nth(whatsapp_index).get_attribute("href"))
                         whatsapp_match = re.search(r"(?:wa\.me/|phone=|to=)(\+?\d{8,15})", whatsapp_href, re.I)
                         if whatsapp_match:
                             lead["whatsapp"] = whatsapp_match.group(1)
                             lead["whatsapp_source"] = lead["link"]
+                            break
                     menu_link = page.locator(
                         'a[data-item-id*="menu"], a[aria-label*="Cardápio"], a[aria-label*="Menu"]'
                     ).first
