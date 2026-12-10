@@ -79,7 +79,8 @@ def find_public_business_contacts(lead: dict[str, Any], max_pages: int = MAX_PAG
             continue
         visited.add(url)
         try:
-            response = requests.get(url, headers=HEADERS, timeout=4)
+            # Reutiliza a primeira resposta: não baixa a página inicial duas vezes.
+            response = first if url == first.url else requests.get(url, headers=HEADERS, timeout=3)
             response.raise_for_status()
             if "text/html" not in response.headers.get("content-type", "").lower():
                 continue
@@ -112,13 +113,17 @@ def find_public_business_contacts(lead: dict[str, Any], max_pages: int = MAX_PAG
         whatsapp_link_values: list[str] = []
         for tag in soup.find_all(True):
             attrs = getattr(tag, "attrs", {}) or {}
-            for attr_value in attrs.values():
+            # Só lê atributos que normalmente identificam o próprio botão/contato.
+            for attr_name in ("href", "aria-label", "title", "data-tooltip"):
+                attr_value = attrs.get(attr_name)
                 values = attr_value if isinstance(attr_value, list) else [attr_value]
                 for raw_value in values:
                     candidate = str(raw_value or "").strip()
-                    if candidate and re.search(r"(?i)(wa\.me/|whatsapp\.com/(?:send|channel)|whatsapp://)", candidate):
+                    if not candidate:
+                        continue
+                    if re.search(r"(?i)(wa\.me/|whatsapp\.com/(?:send|channel)|api\.whatsapp\.com|whatsapp://)", candidate):
                         whatsapp_link_values.append(urljoin(response.url, candidate))
-                    elif candidate and re.search(r"(?i)(?:whats?app|whats app|\bzap\b)", candidate):
+                    elif attr_name != "href" and re.search(r"(?i)(?:whats?app|whats app|\bzap\b)", candidate):
                         labelled_number = re.search(
                             r"(?i)(?:\+?55\s*)?(?:\(?\d{2}\)?\s*)?(?:9\s*)?\d{4}[-.\s]?\d{4}",
                             candidate,
@@ -203,6 +208,8 @@ def find_public_business_contacts(lead: dict[str, Any], max_pages: int = MAX_PAG
         result["contact_confidence"] = "Nome/cargo publicado"
     if whatsapps:
         result["contact_whatsapp"], source = whatsapps[0]
+        result["contact_source"] = result["contact_source"] or source
+        result["contact_confidence"] = "WhatsApp publicado explicitamente no site"
         result["contact_sources"].append(source)
     if phones:
         result["contact_phone"], source = phones[0]
