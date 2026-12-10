@@ -118,6 +118,13 @@ def get_prospecting_batch() -> dict:
     }
 
 
+def get_prospecting_batch_progress() -> dict:
+    """Retorna progresso do lote atual sem alterar seus dados."""
+    batch = get_prospecting_batch()
+    batch["sent"] = _batch_sent_count(int(batch.get("started_after_lead_id") or 0))
+    return batch
+
+
 def start_prospecting_batch() -> None:
     """Inicia um lote novo usando o maior ID atual para excluir todo o histórico."""
     _init_log()
