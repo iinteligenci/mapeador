@@ -11,7 +11,6 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from ai_agent.analyzer import analyze_lead_profiles
 from database.db import get_leads, get_proposals, init_db, save_proposal, get_automation_settings, set_automation_settings
 from notifications.whatsapp_self import send_to_group
 
@@ -295,13 +294,45 @@ def _emails(value: object) -> list[str]:
 
 
 def _whatsapp(lead: dict) -> str:
+    """Retorna apenas WhatsApp com evidência explícita registrada na origem."""
+    confidence = re.sub(r"\s+", " ", str(lead.get("contact_confidence") or "")).strip().casefold()
+    verified_sources = {
+        "link público de whatsapp na ficha do google maps",
+        "whatsapp publicado explicitamente no site",
+        "whatsapp explicitamente identificado em página pública",
+    }
+    if confidence not in verified_sources:
+        return ""
     raw = str(lead.get("contact_whatsapp") or lead.get("contact_whatsapps") or "").strip()
-    # If multiple numbers were found, use the first one.
     raw = re.split(r"[,;\n]+", raw)[0].strip()
     digits = re.sub(r"\D", "", raw)
     if len(digits) in (10, 11):
         digits = "55" + digits
     return "+" + digits if 12 <= len(digits) <= 13 else ""
+
+
+def get_verified_whatsapp(lead: dict) -> str:
+    """Interface pública para a automação validar a origem do número."""
+    return _whatsapp(lead)
+
+
+def build_digital_analysis(lead: dict) -> dict:
+    """Gera rascunho Vira On local e imediato, sem depender de chamada à IA."""
+    name = str(lead.get("name") or "seu estabelecimento").strip()
+    category = str(lead.get("category") or "negócio de alimentação").strip()
+    score = 60 if lead.get("website") else 55
+    return {
+        "score": score,
+        "justificativa": (
+            f"{category} identificado em fonte pública. Triagem inicial para a Vira On; "
+            "a presença digital não foi auditada automaticamente e deve ser conferida antes da abordagem."
+        ),
+        "mensagem": (
+            f"Olá! Tudo bem? Aqui é da Vira On. Ajudamos negócios de alimentação como {name} "
+            "a fortalecer a presença digital com vídeos e conteúdo para redes sociais. "
+            "Posso te enviar uma apresentação rápida?"
+        ),
+    }
 
 
 def _fold(value: str) -> str:
@@ -476,10 +507,7 @@ def _ensure_proposals(limit: int = 50, min_lead_id: int = 0) -> None:
             "contact_emails": _emails(lead.get("contact_emails")),
         }
         try:
-            analyses = analyze_lead_profiles(analysis_lead, ["digital"])
-            analysis = analyses.get("digital")
-            if not analysis:
-                continue
+            analysis = build_digital_analysis(analysis_lead)
             save_proposal(
                 lead_id, "digital", "WhatsApp", whatsapp,
                 str(lead.get("contact_source") or lead.get("link") or ""),
