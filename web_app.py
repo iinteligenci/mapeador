@@ -1849,11 +1849,11 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
 @media(max-width:390px){.nav-group{grid-template-columns:1fr!important}.nav-group>span{grid-column:1!important}.stats{grid-template-columns:1fr!important}}
 
 </style></head><body><main>
-<h1>Propostas priorizadas por IA</h1><nav class="nav" aria-label="Navegação principal">
+<h1>Propostas Vira On</h1><nav class="nav" aria-label="Navegação principal">
  <div class="nav-group"><span>VIRA ON</span><a href="/">＋ Nova prospecção</a><a href="/history">▤ Estabelecimentos</a><a href="/proposals/digital">✉ Propostas Vira On</a><a href="/automatic">⚙ Automação</a></div>
 </nav>
 <div class="tabs"><span class="active">Propostas Vira On ({{countdigital}})</span></div>
-<p class="muted">A IA ordena primeiro os estabelecimentos com melhores sinais públicos de aderência e possibilidade de resposta. O modo automático continua pesquisando, enriquecendo contatos e preparando rascunhos. Os links abrem WhatsApp com a mensagem ou o e-mail com assunto e texto preenchidos; revise antes de enviar. Nenhuma mensagem é disparada automaticamente.</p><p><a class="btn" href="{{ share_proposals_url }}" target="_blank" rel="noopener">Compartilhar resumo das 10 melhores propostas no WhatsApp</a></p>
+<p class="muted">Propostas organizadas por prioridade preliminar. O modo automático pesquisa novos negócios, confirma a origem pública do WhatsApp e envia o rascunho somente ao grupo interno Leads. Confira a fonte e revise a mensagem antes de qualquer abordagem; nenhuma mensagem é enviada diretamente ao estabelecimento.</p><p><a class="btn" href="{{ share_proposals_url }}" target="_blank" rel="noopener">Compartilhar resumo das 10 melhores propostas no WhatsApp</a></p>
 {% set ns = namespace(previous_lead=None, previous_name=None, group_index=0) %}
 {% for p in proposals %}
 {% if p.lead_id != ns.previous_lead %}
@@ -2039,23 +2039,32 @@ def proposals_page(profile: str):
                 + "&body=" + quote(body)
             )
         digits = re.sub(r"\D", "", raw_value)
-        if digits and ("whatsapp" in contact_type or "telefone" in contact_type or "phone" in contact_type):
-            if len(digits) in (10, 11):
-                digits = "55" + digits
-            if len(digits) >= 12 and len(digits) <= 13:
-                proposal["whatsapp_url"] = "https://wa.me/" + digits + "?text=" + quote(str(proposal.get("message") or ""))
-            proposal["phone_url"] = "tel:+" + digits
-        if not proposal["whatsapp_url"]:
-            fallback = str(proposal.get("contact_whatsapp") or proposal.get("contact_phone") or "").strip()
-            fallback_digits = re.sub(r"\D", "", fallback)
-            if fallback_digits:
-                if len(fallback_digits) in (10, 11):
-                    fallback_digits = "55" + fallback_digits
-                if 12 <= len(fallback_digits) <= 13:
-                    proposal["whatsapp_url"] = "https://wa.me/" + fallback_digits + "?text=" + quote(str(proposal.get("message") or ""))
+        if proposal.get("profile") == "digital":
+            # Vira On só recebe link wa.me quando a origem pública do WhatsApp está confirmada.
+            verified = get_verified_whatsapp(proposal)
+            if verified:
+                verified_digits = re.sub(r"\D", "", verified)
+                proposal["whatsapp_url"] = "https://wa.me/" + verified_digits + "?text=" + quote(str(proposal.get("message") or ""))
+                proposal["contact_value"] = verified
+                proposal["whatsapp_ready"] = True
+            else:
+                proposal["whatsapp_ready"] = False
+        else:
+            if digits and ("whatsapp" in contact_type or "telefone" in contact_type or "phone" in contact_type):
+                if len(digits) in (10, 11):
+                    digits = "55" + digits
+                if 12 <= len(digits) <= 13:
+                    proposal["whatsapp_url"] = "https://wa.me/" + digits + "?text=" + quote(str(proposal.get("message") or ""))
+                proposal["phone_url"] = "tel:+" + digits
         proposal["maps_url"] = str(proposal.get("maps_url") or "")
     proposals = [p for p in all_proposals if p.get("profile") == profile]
-    proposals.sort(key=lambda p: int(p.get("score") or 0), reverse=True)
+    if profile == "digital":
+        proposals = [p for p in proposals if p.get("whatsapp_ready")]
+    proposals.sort(key=lambda p: (
+        not bool(p.get("whatsapp_ready", profile != "digital")),
+        -int(p.get("score") or 0),
+        str(p.get("lead_name") or "").casefold(),
+    ))
     report_lines = ["MAPEADOR — MELHORES PROPOSTAS", "Perfil: " + ("4K Food Service" if profile == "4k" else "Presença digital"), ""]
     for proposal in proposals[:10]:
         report_lines.append(f"• {proposal.get('lead_name') or 'Estabelecimento'} — prioridade {proposal.get('score', 0)}/100")
