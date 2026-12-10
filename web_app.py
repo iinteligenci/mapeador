@@ -269,9 +269,7 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
     <input type="hidden" name="limit" value="{{ limit }}">
     <label for="proposal-profile-{{ item.lead_id }}" style="margin:0">Gerar proposta para</label>
     <select id="proposal-profile-{{ item.lead_id }}" name="proposal_profile">
-      <option value="4k">4K Food Service</option>
-      <option value="digital">Presença digital</option>
-      <option value="both">Ambas as empresas</option>
+      <option value="digital" selected>Vira On — presença digital</option>
     </select>
     <input name="proposal_offer" placeholder="Oferta personalizada (opcional)" style="max-width:280px">
     <button type="submit">Gerar proposta</button>
@@ -1119,7 +1117,7 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
 <div><b>Telefone comercial</b>{{ lead.phone or "Não identificado publicamente" }}</div>
 <div><b>Responsável público</b>{{ lead.contact_name or "Não identificado publicamente" }}{% if lead.contact_role %} · {{ lead.contact_role }}{% endif %}</div>
 <div><b>Telefone do contato publicado</b>{{ lead.contact_phone or "Não identificado publicamente" }}</div>
-<div><b>WhatsApp comercial</b>{{ lead.contact_whatsapp or "Não identificado publicamente" }}</div>
+<div><b>WhatsApp comercial</b>{{ lead.contact_whatsapp if lead.whatsapp_verified else "Não confirmado como WhatsApp" }}<br><small>{{ lead.whatsapp_status }}</small></div>
 <div><b>Fonte do contato</b>{% if lead.contact_source %}<a href="{{lead.contact_source}}" target="_blank" rel="noopener">Ver página de origem</a>{% else %}Não identificado publicamente{% endif %}</div>
 <div><b>Confiança da identificação</b>{{ lead.contact_confidence or "Não identificado" }}</div>
 <div><b>Site</b>{% if lead.website %}<a href="{{lead.website}}" target="_blank" rel="noopener">{{lead.website}}</a>{% else %}Não identificado publicamente{% endif %}</div>
@@ -1135,7 +1133,7 @@ a:focus-visible,button:focus-visible{outline:2px solid var(--accent)!important;o
 <form class="statusform" method="post" action="/proposal">
 <input type="hidden" name="lead_id" value="{{lead.id}}"><input type="hidden" name="term" value="Estabelecimento do histórico"><input type="hidden" name="limit" value="3">
 <label for="history-proposal-{{lead.id}}" class="muted">Gerar proposta para:</label>
-<select id="history-proposal-{{lead.id}}" name="proposal_profile"><option value="digital" selected>Vira On — presença digital</option><option value="both">Ambas as empresas</option></select>
+<select id="history-proposal-{{lead.id}}" name="proposal_profile"><option value="digital" selected>Vira On — presença digital</option></select>
 <input name="proposal_offer" placeholder="Oferta personalizada (opcional)" style="max-width:260px">
 <button type="submit">Gerar proposta</button></form>
 <form class="statusform" method="post" action="/status"><input type="hidden" name="lead_id" value="{{lead.id}}"><input type="hidden" name="return_to" value="history"><input type="hidden" name="selected" value="{{selected}}">
