@@ -72,7 +72,7 @@ async def search_google_maps(term: str, limit: int = 10, exclude_links: set[str]
 
             previous = -1
             stagnant_rounds = 0
-            for _ in range(min(12, max(4, scan_limit // 5))):
+            for _ in range(min(24, max(8, scan_limit // 3))):
                 count = await feed.locator('div[role="article"]').count()
                 if count >= scan_limit:
                     break
@@ -84,7 +84,7 @@ async def search_google_maps(term: str, limit: int = 10, exclude_links: set[str]
                     stagnant_rounds = 0
                 previous = count
                 await feed.evaluate("(el) => el.scrollBy(0, el.clientHeight)")
-                await page.wait_for_timeout(180)
+                await page.wait_for_timeout(300)
 
             cards = await feed.locator('div[role="article"]').all()
             candidates: list[dict[str, str]] = []
@@ -153,7 +153,7 @@ async def search_google_maps(term: str, limit: int = 10, exclude_links: set[str]
                 return ""
 
             # Open a small number of detail pages to keep each search cycle bounded.
-            detail_limit = min(limit, 4)
+            detail_limit = min(limit, len(candidates))
             for lead in candidates[:detail_limit]:
                 try:
                     if not await _goto_with_retries(page, lead["link"], timeout=6500):
