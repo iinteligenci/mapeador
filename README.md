@@ -40,7 +40,7 @@ Páginas antigas de 4K, campanhas, distribuidoras e rotas permanecem no código 
 git clone https://github.com/iinteligenci/mapeador.git
 cd mapeador
 py -m venv .venv
-.venv\\Scripts\\Activate.ps1
+.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 pip install -r requirements.txt
 python -m playwright install chromium
