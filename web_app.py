@@ -2089,13 +2089,13 @@ def proposals_page(profile: str):
 
 def _background_research_loop() -> None:
     """Pipeline Vira On: uma categoria por ciclo e um contato por vez, sem varrer histórico."""
+    # Categorias priorizadas para clientes potenciais da Vira On.
     search_types = [
         "restaurantes", "bares e petiscarias", "lanchonetes e hamburguerias",
         "pizzarias e churrascarias", "cafeterias e empórios alimentícios",
-        "padarias e confeitarias", "docerias e confeitarias",
-        "marmitarias e delivery de comida", "açougues e casas de carnes",
-        "peixarias", "aviários e casas de frango", "sorveterias e açaiterias",
-        "hortifrutis e mercearias", "buffets e serviços de eventos",
+        "padarias e confeitarias", "marmitarias e delivery de comida",
+        "docerias e confeitarias", "sorveterias e açaiterias",
+        "buffets e serviços de eventos",
     ]
     search_type_offset = 0
 
