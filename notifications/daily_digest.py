@@ -315,7 +315,7 @@ def _whatsapp(lead: dict) -> str:
     confidence_is_explicit = (
         confidence in verified_sources
         or ("whatsapp" in confidence and any(
-            marker in confidence for marker in ("public", "explicit", "site", "pagina", "ficha")
+            marker in confidence for marker in ("public", "públic", "explicit", "site", "pagina", "página", "ficha")
         ))
     )
     source_is_explicit = any(
@@ -329,8 +329,8 @@ def _whatsapp(lead: dict) -> str:
         return ""
 
     raw = str(lead.get("contact_whatsapp") or lead.get("contact_whatsapps") or "").strip()
-    raw = re.split(r"[,;\\n]+", raw)[0].strip()
-    digits = re.sub(r"\\D", "", raw)
+    raw = re.split(r"[,;\n]+", raw)[0].strip()
+    digits = re.sub(r"\D", "", raw)
     if len(digits) in (10, 11):
         digits = "55" + digits
     return "+" + digits if 12 <= len(digits) <= 13 else ""
